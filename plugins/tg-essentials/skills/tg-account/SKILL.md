@@ -85,6 +85,8 @@ Speech recognition uses `faster-whisper==1.2.1` and the multilingual Whisper `sm
 
 ## Writing
 
+- In every message you write or relay through the owner's account, identify yourself as their agent in a natural opening or signature (for example, `I'm <owner>'s agent`). Use the owner's name and recipient's language from context; clarify missing context. Put attribution outside verbatim owner quotes and include it in the approved draft. If adding it changes approved text, get approval again before sending. Never append it silently at dispatch or resend just to add attribution.
+- Follow the owner's requested form of address. Otherwise, use polite formal address (`вы` in Russian) unless the established conversation clearly uses informal address.
 - Every write into a chat first prints `account=<id> chat='<title>' (<id>)`, the target it actually resolved. If that is not the chat the owner approved, say so at once. The message id prints right after sending, before any pin or tick; if a follow-up step fails, the message is already out, so never re-send it, just retry the step.
 - `send` reads the text from a UTF-8 file, so multi-line posts survive any shell. Telethon Markdown applies: `**bold**`, `__italic__`, `` `code` ``, `[text](url)`. Link previews are off.
 - For an approved future send, add `--schedule-at ISO --operation FILE` and an explicit `--account`. Include the time in the owner's write authorization. Use an ISO timestamp with a UTC offset and allow at least 60 seconds for connection and validation; the writer rejects a new send with less than 30 seconds left. Telegram holds the message in its server queue, with silent mode off. `--pin` is unavailable until delivery.

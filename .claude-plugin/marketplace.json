@@ -89,7 +89,7 @@
     {
       "name": "tg-essentials",
       "description": "Read and manage Telegram chats, send bot alerts, and publish checked deployment announcements.",
-      "version": "4.0.0",
+      "version": "4.1.0",
       "author": {
         "name": "Dmitry Yuhanov"
       },
