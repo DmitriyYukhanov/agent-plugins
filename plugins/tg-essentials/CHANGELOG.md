@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [4.1.0] - 2026-11-30
 
 ### Changed
-- Identify the owner's agent in outgoing messages and use formal address unless the owner or conversation calls for informal address.
+- Identify the owner's agent in messages sent from a personal account, and use formal address unless the owner or conversation calls for informal address.
 
 ## [4.0.0] - 2026-11-07
 
