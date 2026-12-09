@@ -34,6 +34,22 @@ def read(path):
     return pathlib.Path(path).read_text(encoding="utf-8").strip()
 
 
+def parse_message(text: str) -> tuple[str, list[types.TypeMessageEntity]]:
+    """Convert custom emoji links after Markdown calculates UTF-16 offsets."""
+    message, entities = markdown.parse(text)
+    prefix = "tg://emoji?id="
+    for index, entity in enumerate(entities):
+        if not isinstance(entity, types.MessageEntityTextUrl) or not entity.url.startswith(prefix):
+            continue
+        value = entity.url.removeprefix(prefix)
+        if not (value.isascii() and value.isdecimal() and len(value) <= 19 and 0 < int(value) < 2**63):
+            raise ValueError("custom emoji document ID must be a positive signed 64-bit integer")
+        entities[index] = types.MessageEntityCustomEmoji(
+            offset=entity.offset, length=entity.length, document_id=int(value)
+        )
+    return message, entities
+
+
 def twe(text):
     return types.TextWithEntities(text=text, entities=[])
 
@@ -135,7 +151,10 @@ async def send(c, ent):
     if getattr(a, "schedule_at", None) is not None:
         await scheduled_send(c, ent)
         return
-    m = await c.send_message(ent, read(a.file), link_preview=False, reply_to=None if a.topic == 1 else a.topic)
+    m = await c.send_message(
+        ent, read(a.file), parse_mode=parse_message, link_preview=False,
+        reply_to=None if a.topic == 1 else a.topic,
+    )
     print(f"message={m.id}", flush=True)  # before the pin: a failed pin must not invite a duplicate send
     if a.pin:
         await c.pin_message(ent, m, notify=False)
@@ -150,7 +169,7 @@ async def scheduled_send(c, ent) -> None:
     if me is None or me.id != int(a.account) or me.bot:
         sys.exit("scheduling requires the explicitly selected user account")
     text = read(a.file)
-    message, entities = markdown.parse(text)
+    message, entities = parse_message(text)
     if not message.strip():
         sys.exit("scheduled message must contain text")
     binding = {"account": me.id, "chat": utils.get_peer_id(ent), "topic": a.topic,
@@ -221,7 +240,7 @@ async def scheduled_send(c, ent) -> None:
 
 
 async def edit(c, ent):
-    m = await c.edit_message(ent, a.msg_id, read(a.file), link_preview=False)
+    m = await c.edit_message(ent, a.msg_id, read(a.file), parse_mode=parse_message, link_preview=False)
     print(f"message={m.id} edited")
 
 

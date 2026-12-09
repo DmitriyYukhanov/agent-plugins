@@ -61,7 +61,7 @@ class TopicWrites(unittest.IsolatedAsyncioTestCase):
     async def write(self, command, root=None, client=None, entity=FORUM, pin=False):
         client = client or OfflineClient()
         args = SimpleNamespace(chat="-10042", account="1", file=str(self.file),
-                               topic=root, pin=pin, todo=parse_todo("Plan\n[x] done\nopen"))
+                               topic=root, pin=pin, msg_id=500, todo=parse_todo("Plan\n[x] done\nopen"))
         output = io.StringIO()
         self.output = output
         with patch.object(tg_write, "a", args, create=True), \
@@ -104,6 +104,38 @@ class TopicWrites(unittest.IsolatedAsyncioTestCase):
                         tick = next(r for r in client.requests if isinstance(r, functions.messages.ToggleTodoCompletedRequest))
                         self.assertEqual((tick.msg_id, tick.completed, tick.incompleted), (501, [1], []))
                         self.assertLess(output.index("message=501"), output.index("ticked=1"))
+
+    async def test_send_and_edit_preserve_custom_emoji_italic_signature_and_links(self):
+        self.file.write_text(
+            "📌 [Link](https://example.com)\n\n"
+            "[💭](tg://emoji?id=12345678) __Sent by an agent__",
+            encoding="utf-8",
+        )
+        for command in ("send", "edit"):
+            with self.subTest(command=command):
+                client, _ = await self.write(command)
+                request_type = functions.messages.SendMessageRequest if command == "send" else functions.messages.EditMessageRequest
+                request = next(r for r in client.requests if isinstance(r, request_type))
+                with BinaryReader(bytes(request)) as reader:
+                    wire = reader.tgread_object()
+
+                self.assertEqual(wire.message, "📌 Link\n\n💭 Sent by an agent")
+                link, emoji, signature = wire.entities
+                self.assertIsInstance(link, types.MessageEntityTextUrl)
+                self.assertEqual(link.url, "https://example.com")
+                self.assertIsInstance(emoji, types.MessageEntityCustomEmoji)
+                self.assertEqual((emoji.offset, emoji.length, emoji.document_id), (9, 2, 12345678))
+                self.assertIsInstance(signature, types.MessageEntityItalic)
+                self.assertEqual((signature.offset, signature.length), (12, 16))
+
+    def test_custom_emoji_document_ids_are_validated(self):
+        for value in ("", "0", "-1", "abc", "١", str(2**63), "1" * 20):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "document ID"):
+                tg_write.parse_message(f"[💭](tg://emoji?id={value})")
+        for value in (1, 2**63 - 1):
+            with self.subTest(value=value):
+                _, entities = tg_write.parse_message(f"[💭](tg://emoji?id={value})")
+                self.assertEqual(entities[0].document_id, value)
 
     async def test_topic_validation_rejects_nonforums_and_missing_or_deleted_roots(self):
         nonforums = [types.User(id=2), types.Chat(id=2, title="Basic", photo=types.ChatPhotoEmpty(), participants_count=1, date=DATE, version=1),
