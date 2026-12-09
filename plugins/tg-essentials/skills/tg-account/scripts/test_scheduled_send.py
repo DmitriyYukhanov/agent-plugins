@@ -60,6 +60,10 @@ class ScheduledSend(unittest.IsolatedAsyncioTestCase):
         return client
 
     async def test_server_queue_request_is_audible_routed_and_reused(self):
+        self.file.write_text(
+            "**Scheduled** report\n\n[💭](tg://emoji?id=12345678) __Sent by an agent__",
+            encoding="utf-8",
+        )
         client = await self.write()
         request = next(r for r in client.requests if isinstance(r, functions.messages.SendMessageRequest))
         with BinaryReader(bytes(request)) as reader:
@@ -71,8 +75,13 @@ class ScheduledSend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(int(wire_time.timestamp()), int(self.args.schedule_at.timestamp()))
         self.assertFalse(wire.silent)
         self.assertEqual(wire.reply_to.reply_to_msg_id, 37)
-        self.assertEqual(wire.message, "Scheduled report")
+        self.assertEqual(wire.message, "Scheduled report\n\n💭 Sent by an agent")
         self.assertIsInstance(wire.entities[0], types.MessageEntityBold)
+        emoji, signature = wire.entities[1:]
+        self.assertIsInstance(emoji, types.MessageEntityCustomEmoji)
+        self.assertEqual((emoji.offset, emoji.length, emoji.document_id), (18, 2, 12345678))
+        self.assertIsInstance(signature, types.MessageEntityItalic)
+        self.assertEqual((signature.offset, signature.length), (21, 16))
         self.assertTrue(wire.no_webpage)
         self.assertEqual(client.flood_sleep_threshold, 0)
         self.assertIn("scheduled_message=501", self.output.getvalue())

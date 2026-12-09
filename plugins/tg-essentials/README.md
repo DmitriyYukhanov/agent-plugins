@@ -53,6 +53,7 @@ Read, export and manage chats through a separate Telethon session. You supply th
 - List and create forum topics, and send posts or checklists into a selected topic
 - Include local transcripts of voice messages and video notes automatically in exports
 - Create a group, send, edit and pin posts, and set the group photo
+- Use custom emoji with Markdown in sent, scheduled and edited messages
 - Post a native checklist that members can tick (sending one needs Telegram Premium)
 
 Writes require your authorization for the account, destination and content. Existing authorization covers those exact details. Export summaries report pagination skips and transcription failures; report an incomplete result when either occurs. Other attachments appear as media markers, so this is a text export rather than a full media archive.
