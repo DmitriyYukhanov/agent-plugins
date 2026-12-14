@@ -116,6 +116,25 @@ class Drafts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.saves, 1)
         self.assertIn("draft=saved verified", self.output.getvalue())
 
+    async def test_saved_messages_groups_and_channels_keep_the_correct_peer(self):
+        cases = (
+            ("me", types.User(id=7, is_self=True), types.InputPeerSelf(), types.PeerUser(7)),
+            ("-42", types.Chat(42, "Group", types.ChatPhotoEmpty(), 1, DATE, 1),
+             types.InputPeerChat(42), types.PeerChat(42)),
+            ("-1000000000042", types.Channel(42, "Channel", types.ChatPhotoEmpty(), DATE),
+             types.InputPeerChannel(42, 0), types.PeerChannel(42)),
+        )
+        for chat, entity, target, dialog_peer in cases:
+            with self.subTest(chat=chat):
+                client = Client()
+                self.args.chat = chat
+                client.get_input_entity.return_value = target
+                client.dialog_peer = dialog_peer
+                await self.write(client, entity)
+                saved = next(r for r in client.requests if isinstance(r, functions.messages.SaveDraftRequest))
+                self.assertEqual(bytes(saved.peer), bytes(target))
+                self.assertEqual(client.saves, 1)
+
     async def test_wrong_account_bot_target_or_forum_cannot_write(self):
         cases = []
         for me in (None, types.User(id=8), types.User(id=7, bot=True)):

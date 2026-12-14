@@ -253,10 +253,10 @@ def draft_content(value):
     return {k: v for k, v in value.to_dict().items() if k not in ("_", "date") and v}
 
 
-async def current_draft(c, target):
+async def current_draft(c, target, target_id):
     result = await c(functions.messages.GetPeerDialogsRequest([types.InputDialogPeer(target)]))
     dialogs = [d for d in result.dialogs if isinstance(d, types.Dialog)
-               and utils.get_peer_id(d.peer) == utils.get_peer_id(target)]
+               and utils.get_peer_id(d.peer) == target_id]
     if len(dialogs) != 1:
         raise ValueError("cannot confirm the target dialog")
     return draft_content(dialogs[0].draft)
@@ -269,7 +269,8 @@ async def draft(c, ent):
     if isinstance(ent, types.Channel) and ent.forum:
         sys.exit("draft does not support forum topics; no write performed")
     target = await c.get_input_entity(ent)
-    if utils.get_peer_id(target) != utils.get_peer_id(ent) or (
+    target_id = me.id if isinstance(target, types.InputPeerSelf) else utils.get_peer_id(target)
+    if target_id != utils.get_peer_id(ent) or (
         isinstance(peer(a.chat), int) and peer(a.chat) != utils.get_peer_id(ent)
     ):
         sys.exit("draft target differs from CHAT; no write performed")
@@ -281,7 +282,7 @@ async def draft(c, ent):
     c._request_retries = 0
     c.flood_sleep_threshold = 0
     try:
-        existing = await current_draft(c, target)
+        existing = await current_draft(c, target, target_id)
     except (errors.RPCError, OSError, asyncio.TimeoutError, ValueError) as ex:
         sys.exit(f"cannot inspect current draft: {type(ex).__name__}; no write performed")
     if existing == desired:
@@ -295,7 +296,7 @@ async def draft(c, ent):
     except (errors.RPCError, OSError, asyncio.TimeoutError) as ex:
         print(f"draft save: {type(ex).__name__}; checking current state without retry", file=sys.stderr)
     try:
-        confirmed = await current_draft(c, target)
+        confirmed = await current_draft(c, target, target_id)
     except (errors.RPCError, OSError, asyncio.TimeoutError, ValueError):
         confirmed = None
     if confirmed != desired:
