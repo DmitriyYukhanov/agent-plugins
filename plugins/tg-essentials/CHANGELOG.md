@@ -5,6 +5,11 @@ All notable changes to the **tg-essentials** plugin (named **tg-alerts** before 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.3.0] - 2026-12-14
+
+### Added
+- Save verified Telegram drafts for manual sending, protecting existing drafts from unapproved replacement.
+
 ## [4.2.0] - 2026-12-09
 
 ### Added
