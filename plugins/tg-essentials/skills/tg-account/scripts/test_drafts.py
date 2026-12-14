@@ -15,6 +15,7 @@ from telethon import TelegramClient, errors, functions, types
 from telethon.extensions import BinaryReader
 
 import tg_write
+import tgsess
 
 
 DATE = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
@@ -193,6 +194,25 @@ class Drafts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fixture.saves, 1)
         self.assertEqual(len(fixture.requests), 3)
 
+    async def test_draft_client_does_not_replay_pending_writes_after_disconnect(self):
+        (pathlib.Path(self.temp.name) / "7.session").touch()
+        with patch.object(tgsess, "ROOT", pathlib.Path(self.temp.name)), \
+             patch.object(tgsess, "credentials", return_value=(1, "offline")):
+            client = tgsess.client_for(7, auto_reconnect=False)
+        self.addCleanup(client.session.close)
+        sender = client._sender
+        sender._user_connected = True
+        sender._connection = SimpleNamespace(disconnect=AsyncMock())
+        sender._connect = AsyncMock()
+        sender._disconnect = AsyncMock()
+        sender._send_queue = Mock()
+        sender._pending_state[123] = object()
+        with self.assertLogs("telethon.network.mtprotosender", level="ERROR"):
+            await sender._reconnect(ConnectionError("lost response"))
+        sender._connect.assert_not_awaited()
+        sender._send_queue.extend.assert_not_called()
+        sender._disconnect.assert_awaited_once()
+
     async def test_wrong_dialog_is_not_assumed_empty(self):
         client = Client()
         client.dialog_peer = types.PeerUser(43)
@@ -221,11 +241,12 @@ class DraftCLI(unittest.TestCase):
             client = Client()
             with patch.object(sys, "argv", ["tg_write.py", "draft", "42", str(file), "--account", "7"]), \
                  patch("tgsess.session_lock", return_value=contextlib.nullcontext()) as lock, \
-                 patch("tgsess.open_chat", AsyncMock(return_value=(client, CHAT, 7))), \
+                 patch("tgsess.open_chat", AsyncMock(return_value=(client, CHAT, 7))) as open_chat, \
                  patch("tgsess.accounts", Mock(side_effect=AssertionError("explicit account required"))), \
                  contextlib.redirect_stdout(io.StringIO()) as output:
                 runpy.run_path(tg_write.__file__, run_name="__main__")
             lock.assert_called_once()
+            open_chat.assert_awaited_once_with("42", 7, auto_reconnect=False)
             self.assertEqual(client.saves, 1)
             self.assertIn("draft=saved verified", output.getvalue())
 

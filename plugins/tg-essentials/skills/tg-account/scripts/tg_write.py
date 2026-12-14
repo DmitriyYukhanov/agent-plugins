@@ -131,7 +131,8 @@ async def group():
 
 
 async def in_chat(act):
-    c, ent, acc = await open_chat(a.chat, a.account)
+    options = {"auto_reconnect": False} if act is draft else {}
+    c, ent, acc = await open_chat(a.chat, a.account, **options)
     try:
         # The resolved target, so a wrong id shows up in the output, not only in the chat.
         print(f"account={acc} chat={name(ent)!r} ({ent.id})", flush=True)
