@@ -112,6 +112,33 @@ def track_release(slot, release):
     slot["pending"] = result["pending"]
 
 
+def state_schema(state):
+    # Older writers mistake an in-flight correction for a check and can drop its receipt.
+    return 3 if any(w.get("post_release") for w in state["workers"].values()) else 2
+
+
+def releases(worker):
+    return [*worker.get("previous_releases", []), worker["release"]]
+
+
+def check_revision(worker, candidate):
+    current = worker["release"]["revision"]
+    candidate = candidate.casefold()
+    full = len(candidate) in (40, 64) and re.fullmatch(r"[a-fA-F0-9]+", candidate)
+    if len(current) in (40, 64) and re.fullmatch(r"[a-fA-F0-9]+", current):
+        require(full and len(candidate) == len(current), "Expected a full revision ID")
+    for prior in releases(worker):
+        old = prior["revision"].casefold()
+        # A legacy record can contain an abbreviated Git ID. A matching prefix is ambiguous.
+        require(candidate != old and not (full and len(old) >= 4 and candidate.startswith(old)),
+                "Revision already deployed or matches a prior abbreviation")
+
+
+def sent_ids(release):
+    return {(r["destination"], int(r["message_id"])) for r in release.get("receipts", [])
+            if r["result"] == "SENT"}
+
+
 def transition(state, event, now):
     action = field(event, "action")
     actor = field(event, "actor")
@@ -183,15 +210,26 @@ def transition(state, event, now):
         if action != "request":
             require(request == worker.get("request"), "Stale request")
     if action == "request":
-        require(request > worker.get("request", 0) and "release" not in worker,
-                "Stale request or already released")
+        require(request > worker.get("request", 0), "Stale request")
         require(not state["paused"] and worker["phase"] == "local", "Request already pending or paused")
         kind = field(event, "kind")
-        require(kind in ("check", "release", "shared"), "Unknown operation kind")
+        require(kind in ("check", "release", "shared", "correction"), "Unknown operation kind")
+        if kind == "correction":
+            require("release" in worker and field(event, "corrects") == worker["release"]["revision"],
+                    "Correction must identify the current release")
+            revision = field(event, "revision")
+            check_revision(worker, revision)
+            worker["correction"] = dict(corrects=event["corrects"], revision=revision,
+                                        decision=field(event, "decision"))
+        elif kind == "release":
+            require("release" not in worker, "Already deployed")
+        if "release" in worker:
+            worker["post_release"] = True
         worker.update(phase="waiting", request=request, kind=kind, operation=field(event, "operation"),
                       target=field(event, "target"))
     elif action == "withdraw":
         require(worker["phase"] == "waiting", "No pending request")
+        worker.pop("correction", None)
         worker["phase"] = "local"
     elif action == "grant":
         require(not state["paused"] and not slot and worker["phase"] == "waiting",
@@ -199,6 +237,8 @@ def transition(state, event, now):
         state["slot"] = {"issue": issue, "worker": session, "kind": worker["kind"], "operation": worker["operation"],
                          "target": worker["target"], "grant": str(uuid.uuid4()),
                          "expires": now + 28800, "in_flight": False, "used": False}
+        if worker["kind"] == "correction":
+            state["slot"].update(worker["correction"])
         worker["phase"] = "holding"
     elif action in ("begin", "settle", "renew", "yield", "done"):
         if owns:
@@ -207,6 +247,8 @@ def transition(state, event, now):
             require(action == "done" and worker["phase"] == "local" and "grant" not in event,
                     "No matching slot")
         if action == "begin":
+            if slot["kind"] == "correction":
+                require(field(event, "revision") == slot["revision"], "Wrong corrective revision")
             require(not state["paused"] and slot["expires"] > now and not slot["in_flight"]
                     and slot.get("used") is False and "release" not in slot
                     and slot["target"] == field(event, "target")
@@ -215,10 +257,16 @@ def transition(state, event, now):
         elif action == "settle":
             require(slot["in_flight"], "No operation in flight")
             worker["evidence"] = field(event, "evidence")
-            if slot["kind"] == "release":
+            if slot["kind"] in ("release", "correction"):
                 if "release" in event:
                     require("no_effect_proof" not in event, "Conflicting outcome")
-                    track_release(slot, event["release"])
+                    release = event["release"]
+                    track_release(slot, release)
+                    if slot["kind"] == "correction":
+                        require(release["revision"] == slot["revision"], "Wrong corrective revision")
+                        sent = sent_ids(release)
+                        require(all(sent.isdisjoint(sent_ids(old)) for old in releases(worker)),
+                                "Receipt belongs to an earlier release")
                 else:
                     require("release" not in slot, "Deployment already recorded")
                     worker["no_effect_proof"] = field(event, "no_effect_proof")
@@ -232,12 +280,21 @@ def transition(state, event, now):
         else:
             require(not owns or not slot["in_flight"], "Reconcile before handoff")
             worker["evidence"] = field(event, "evidence")
+            if owns and slot["kind"] == "correction":
+                require(action != "done" or "release" in slot, "Correction not verified")
+                if "release" in slot:
+                    worker.setdefault("previous_releases", []).append(worker["release"])
+                worker.pop("correction")
             if owns and "release" in slot:
                 worker["release"] = slot["release"]
             if action == "done":
                 if worker["release_required"] or "release" in worker or "release" in event:
                     require("release" in worker and worker["release"] == event.get("release"),
                             "Receipt or release mismatch")
+                if not owns and worker.get("post_release"):
+                    require(type(event.get("request")) is int and event["request"] == worker["request"],
+                            "Stale acceptance")
+                worker.pop("post_release", None)
                 worker["phase"] = "done"
             else:
                 worker["phase"] = "local"
@@ -292,7 +349,7 @@ def run(event, path):
             state = json.loads(row[0]) if row else {}
             require(type(event.get("generation")) is int and
                     event["generation"] == state.get("generation", 0), "Read status again")
-            require(not state or state.get("schema") == 2, "Unsupported state version")
+            require(not state or state.get("schema") == state_schema(state), "Unsupported state version")
             if action == "enroll":
                 source = configured["source"].casefold()
                 for (data,) in db.execute("SELECT data FROM projects"):
@@ -301,7 +358,8 @@ def run(event, path):
             state = transition(state, event, now)
             require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
                     "Profile mismatch")
-            state.update(generation=event["generation"] + 1, schema=2, updated=now, version=VERSION)
+            state.update(generation=event["generation"] + 1, schema=state_schema(state),
+                         updated=now, version=VERSION)
             db.execute("INSERT OR REPLACE INTO projects VALUES (?,?)", (name, json.dumps(state)))
         return state
     finally:

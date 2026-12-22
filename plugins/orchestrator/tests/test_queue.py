@@ -136,6 +136,120 @@ class QueueTests(unittest.TestCase):
         owner.pop("grant")
         self.send("done", **owner, release=release, evidence="accepted")
 
+    def test_post_release_acceptance_and_operational_rollback(self):
+        owner = self.start()
+        release = dict(revision="a", deployed="a", proof="run", verified=True, required=["feed"],
+                       receipts=[dict(destination="feed", revision="a", result="SENT", message_id=42)])
+        self.send("settle", **owner, evidence="live", release=release)
+        self.send("yield", **owner, evidence="awaiting pilot")
+        old_grant = owner.pop("grant")
+        check = dict(**owner, request=2, kind="check", operation="monitor", target="prod")
+        for changed in (dict(request=1), dict(worker="other"), dict(claim="other"), dict(kind="release")):
+            self.send("request", **{**check, **changed}, reject=True)
+        self.send("pause", decision="hold")
+        self.send("request", **check, reject=True)
+        self.send("resume", decision="approved")
+
+        for request, kind, operation in ((2, "check", "monitor"), (3, "shared", "restore routing")):
+            scope = dict(operation=operation, target="prod")
+            self.send("request", **owner, request=request, kind=kind, **scope)
+            state = self.send("grant", **owner, request=request)
+            grant = state["slot"]["grant"]
+            self.send("begin", **owner, grant=old_grant, **scope, reject=True)
+            self.send("begin", **owner, grant=grant, **scope)
+            self.send("settle", **owner, grant=grant, evidence="wrong", release=release, reject=True)
+            self.send("yield", **owner, grant=grant, evidence="early", reject=True)
+            self.send("settle", **owner, grant=grant, evidence="verified")
+            state = self.send("yield", **owner, grant=grant, evidence="safe")
+            self.assertIsNone(state["slot"])
+            self.assertEqual(state["workers"][owner["issue"]]["release"], release)
+            old_grant = grant
+
+        self.send("request", **owner, request=4, kind="release", operation="ship", target="prod",
+                  reject=True)
+        for request in (None, 1, 2, 3.0):
+            self.send("done", **owner, request=request, evidence="stale", release=release, reject=True)
+        self.send("done", **owner, request=3, evidence="wrong", release=dict(release, receipts=[]), reject=True)
+        state = self.send("done", **owner, request=3, evidence="accepted", release=release)
+        self.assertEqual(state["schema"], 2)
+        self.assertEqual(state["workers"][owner["issue"]]["phase"], "done")
+        self.send("request", **{**check, "request": 4}, reject=True)
+
+    def test_corrective_release_keeps_history_and_reconciles_its_own_receipt(self):
+        owner = self.start()
+        first = dict(revision="a", deployed="a", proof="run-a", verified=True, required=["feed"],
+                     receipts=[dict(destination="feed", revision="a", result="SENT", message_id=1)])
+        self.send("settle", **owner, evidence="live", release=first)
+        self.send("yield", **owner, evidence="pilot")
+        owner.pop("grant")
+        scope = dict(operation="fix monitor", target="prod")
+        correction = dict(**owner, request=2, kind="correction", corrects="a", revision="b",
+                          decision="approved fix", **scope)
+        for change in (dict(corrects="x"), dict(revision="A"), dict(revision=""), dict(decision="")):
+            self.send("request", **{**correction, **change}, reject=True)
+        self.send("request", **correction)
+        granted = self.send("grant", **owner, request=2)
+        self.assertEqual(granted["schema"], 3)
+        slot = granted["slot"]
+        held = dict(**owner, grant=slot["grant"])
+        self.send("begin", **held, **scope, revision="a", reject=True)
+        self.send("begin", **held, **scope, revision="b")
+        self.send("settle", **held, evidence="old", release=first, reject=True)
+        second = dict(revision="b", deployed="b", proof="run-b", verified=True, required=["feed"],
+                      receipts=[dict(destination="feed", revision="b", result="UNKNOWN")])
+        state = self.send("settle", **held, evidence="timeout", release=second)
+        self.assertTrue(state["slot"]["in_flight"])
+        self.assertEqual(state["workers"][owner["issue"]]["release"], first)
+        self.send("yield", **held, evidence="pending", reject=True)
+        self.send("settle", **held, evidence="wrong", no_effect_proof="old", reject=True)
+        second["receipts"][0].update(result="SENT", message_id="1", reconciliation="checked feed")
+        self.send("settle", **held, evidence="old receipt", release=second, reject=True)
+        second["receipts"][0]["message_id"] = 2
+        self.send("settle", **held, evidence="confirmed", release=second)
+        self.send("renew", **held, reject=True)
+        state = self.send("yield", **held, evidence="verify fix")
+        worker = state["workers"][owner["issue"]]
+        self.assertEqual(worker["previous_releases"], [first])
+        self.assertEqual(worker["release"], second)
+        self.send("request", **dict(correction, request=3, corrects="b", revision="a"), reject=True)
+        self.send("done", **owner, request=2, evidence="old", release=first, reject=True)
+        self.send("done", **owner, request=2, evidence="accepted", release=second)
+
+    def test_correction_requires_full_revision_for_git_history(self):
+        self.enroll()
+        rev = "a" * 40
+        release = dict(revision=rev, deployed=rev, proof="live", verified=True, required=[],
+                       skip_reason="internal")
+        state = self.send("adopt", issue="app#1", release_required=True, worker="existing",
+                          evidence="proof", release=release)
+        self.send("resume", decision="go")
+        args = dict(issue="app#1", worker="existing", claim=state["workers"]["app#1"]["claim"],
+                    kind="correction", corrects=rev, operation="fix", target="prod", decision="approved")
+        for invalid in (rev.upper(), rev[:8], "HEAD", "b" * 39):
+            self.send("request", **args, revision=invalid, reject=True)
+        self.send("request", **args, revision="b" * 40)
+
+    def test_old_abbreviation_cannot_be_redeployed_as_full_revision(self):
+        self.enroll()
+        full = "89dbfd03" + "c" * 32
+        initial = dict(revision=full[:8], deployed=full[:8], proof="live", verified=True, required=[],
+                       skip_reason="internal")
+        state = self.send("adopt", issue="app#1", release_required=True, worker="existing",
+                          evidence="proof", release=initial)
+        self.send("resume", decision="go")
+        owner = dict(issue="app#1", worker="existing", claim=state["workers"]["app#1"]["claim"])
+        scope = dict(operation="fix", target="prod")
+        rev = "a" * 40
+        self.send("request", **owner, **scope, kind="correction", corrects=full[:8],
+                  revision=rev, decision="approved")
+        grant = self.send("grant", **owner)["slot"]["grant"]
+        self.send("begin", **owner, **scope, grant=grant, revision=rev)
+        self.send("settle", **owner, grant=grant, evidence="live",
+                  release=dict(initial, revision=rev, deployed=rev, proof="new"))
+        self.send("yield", **owner, grant=grant, evidence="acceptance")
+        self.send("request", **owner, **scope, kind="correction", request=2, corrects=rev,
+                  revision=full.upper(), decision="approved", reject=True)
+
     def test_late_decision(self):
         self.enroll()
         self.send("resume", decision="start", decision_at=100)
