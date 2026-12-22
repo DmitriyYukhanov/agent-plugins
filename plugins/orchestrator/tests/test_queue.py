@@ -19,7 +19,7 @@ class QueueTests(unittest.TestCase):
         self.generation = 0
         folder = self.db.parent / "projects"
         folder.mkdir()
-        spec = dict(project="board", source="org/repo#1", schema=1, plugin_major=0,
+        spec = dict(project="board", source="org/repo#1", schema=1, plugin_major=1,
                     roles=dict(controller="control", supervisor="watch", planner="plan"),
                     schedules={})
         (folder / "board.json").write_text(json.dumps(spec))
@@ -71,7 +71,7 @@ class QueueTests(unittest.TestCase):
     def test_profile_and_session_identity(self):
         folder = self.db.parent / "projects"
         (self.db.parent / "settings.json").write_text('{"controller_hours":2}')
-        spec = dict(project="app", source="org/repo#1", schema=1, plugin_major=0,
+        spec = dict(project="app", source="org/repo#1", schema=1, plugin_major=1,
                     roles=dict(controller="control", supervisor="watch", planner="plan"),
                     schedules={}, settings={"controller_hours": 3})
         (folder / "app.json").write_text(json.dumps(spec))
@@ -204,6 +204,27 @@ class QueueTests(unittest.TestCase):
         spec["project"] = "duplicate"
         (directory / "duplicate.json").write_text(json.dumps(spec))
         self.send("enroll", project="duplicate", generation=0, source=spec["source"], **spec["roles"], reject=True)
+
+    def test_cancel_only_confirmed_unlaunched_claim(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        bound = self.assign()
+        issue = "org/repo#3"
+        claim = self.send("claim", issue=issue, release_required=False)["workers"][issue]["claim"]
+        pending = dict(issue=issue, claim=claim, decision="cancelled", no_session_proof="lookup-1")
+        self.send("cancel", **pending, reject=True)
+        self.send("pause", decision="stop")
+        self.send("cancel", **bound, decision="cancelled", no_session_proof="lookup-2", reject=True)
+        for key in ("claim", "decision", "no_session_proof"):
+            self.send("cancel", **{**pending, key: ""}, reject=True)
+        state = self.send("cancel", **pending)
+        self.assertNotIn(issue, state["workers"])
+        self.assertIn(bound["issue"], state["workers"])
+        file = self.db.parent / "projects" / "board.json"
+        spec = json.loads(file.read_text())
+        spec["roles"]["controller"] = "successor"
+        file.write_text(json.dumps(spec))
+        self.assertTrue(self.send("transfer", controller="successor", evidence="approval")["paused"])
 
     def test_replace_controller_preserves_pause(self):
         self.enroll()

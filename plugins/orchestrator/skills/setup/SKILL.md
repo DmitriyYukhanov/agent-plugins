@@ -7,7 +7,7 @@ description: Connect a repository to an issue queue or migrate an existing proje
 
 Follow the [queue protocol](../../references/protocol.md).
 
-Verify the repository, owner, connected identities and board. Exclude projects outside the approved scope. Discover active sessions, workers, timers, deployment targets, required reviews and any receipt or slot verifier. Read the actual release procedure. Identify who sends each notice and which action can trigger it. Check for automatic deployment on merge before proposing independent merge and production settings.
+Verify the repository, owner, connected identities and board. Exclude projects outside the approved scope. Verify issue-to-pr is installed before assigning development work. Discover active sessions, workers, timers, deployment targets, required reviews and any receipt or slot verifier. Read the actual release procedure. Identify who sends each notice and which action can trigger it. Check for automatic deployment on merge before proposing independent merge and production settings.
 
 Audit the roadmap with the plan skill. Resolve settings and propose only missing choices. Default to manual merge and production, one release owner and an independent issue during safe waits. Keep model overrides and existing release permissions. The settings describe preferences. Obtain authority for affected actions separately.
 

@@ -161,6 +161,13 @@ def transition(state, event, now):
         return state
     worker = workers[issue]
     require(worker["claim"] == field(event, "claim"), "Stale claim")
+    if action == "cancel":
+        require(state["paused"] and worker["phase"] == "launching" and "worker" not in worker,
+                "Pause and reconcile an unbound claim first")
+        field(event, "decision")
+        field(event, "no_session_proof")
+        del workers[issue]
+        return state
     session = field(event, "worker")
     if action == "bind":
         require(worker["phase"] == "launching" and session not in state["roles"].values()
