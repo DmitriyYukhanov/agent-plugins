@@ -1,0 +1,324 @@
+"""Local coordination records. The project still enforces access and runs releases."""
+
+import argparse
+import json
+import os
+import re
+from pathlib import Path
+import sqlite3
+import sys
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["version"]
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def identifier(value):
+    return isinstance(value, str) and value.strip() == value and 0 < len(value) <= 512
+
+
+def field(obj, key):
+    value = obj.get(key)
+    require(identifier(value), f"Missing or invalid {key}")
+    return value
+
+
+def settings(layers):
+    config = json.loads((ROOT / "defaults.json").read_text("utf-8"))
+    config["models"] = json.loads((ROOT / "adapters/codex.json").read_text("utf-8"))
+    require(isinstance(layers, list), "Expected global, project and task overrides in order")
+    for patch in layers:
+        require(isinstance(patch, dict) and patch.keys() <= config.keys(), "Unknown option")
+        for key, value in patch.items():
+            if key == "models":
+                require(isinstance(value, dict) and value.keys() <= config[key].keys(),
+                        "Unknown model role")
+                for pair in value.values():
+                    require(isinstance(pair, list) and len(pair) == 2 and
+                            all(isinstance(s, str) and s.strip() for s in pair), "Invalid model")
+                config[key].update(value)
+            else:
+                config[key] = value
+    require(type(config["schema"]) is int and config["schema"] == 1, "Unsupported schema")
+    for key in ("controller_hours", "supervisor_hours"):
+        require(type(config[key]) is int and config[key] > 0, "Invalid interval")
+    for key in ("merge", "production"):
+        require(config[key] in ("manual", "automatic"), "Invalid release policy")
+    require(config["parallelism"] in ("sequential", "opportunistic", "parallel"),
+            "Invalid parallelism")
+    require(config["announcements"] in ("project", "off"), "Invalid announcement policy")
+    return config
+
+
+def acceptance(release):
+    # Evidence comes from the release owner. This function never initiates delivery.
+    revision = field(release, "revision")
+    require(release.get("verified") is True and revision == field(release, "deployed"),
+            "Verify the deployed revision")
+    field(release, "proof")
+    audience = release.get("required")
+    require(isinstance(audience, list) and all(map(identifier, audience)) and len(set(audience)) == len(audience), "Invalid destinations")
+    if not audience:
+        field(release, "skip_reason")
+    receipts = release.get("receipts", [])
+    require(isinstance(receipts, list), "Expected receipt list")
+    pending = dict.fromkeys(audience, "MISSING")
+    seen = set()
+    for item in receipts:
+        destination = field(item, "destination")
+        require(destination in pending and destination not in seen and
+                field(item, "revision") == revision, "Receipt identity mismatch")
+        attempt = item.get("attempt", 1)
+        require(type(attempt) is int and attempt > 0, "Invalid delivery attempt")
+        seen.add(destination)
+        result = item.get("result")
+        require(result in ("SENT", "NOT_SENT", "UNKNOWN"), "Invalid delivery result")
+        if result == "SENT":
+            message = item.get("message_id")
+            require(type(message) in (str, int) and str(message).isascii() and
+                    str(message).isdigit() and int(message) > 0, "Missing message ID")
+            del pending[destination]
+        else:
+            pending[destination] = result
+    return {"deployed": revision, "pending": pending, "complete": not pending}
+
+
+def track_release(slot, release):
+    result = acceptance(release)
+    previous = slot.get("release")
+    if previous:
+        for key in ("revision", "required"):
+            require(release[key] == previous[key], "Release scope changed")
+        current = {item["destination"]: item for item in release.get("receipts", [])}
+        for item in previous.get("receipts", []):
+            dest = item["destination"]
+            require(dest in current, "Missing prior receipt")
+            updated = current[dest]
+            if updated == item:
+                continue
+            require(item["result"] != "SENT", "Confirmed receipt changed")
+            retry = item["result"] == "NOT_SENT"
+            require(updated.get("attempt", 1) == item.get("attempt", 1) + int(retry),
+                    "Wrong delivery attempt")
+            if not retry:
+                field(updated, "reconciliation")
+    slot["release"] = release
+    slot["pending"] = result["pending"]
+
+
+def transition(state, event, now):
+    action = field(event, "action")
+    actor = field(event, "actor")
+    if action == "enroll":
+        require(not state, "Project already registered")
+        roles = {role: field(event, role) for role in ("controller", "supervisor", "planner")}
+        require(len(set(roles.values())) == 3, "Sessions must be distinct")
+        require(actor == roles["controller"], "Only the controller can enroll")
+        return {"roles": roles, "source": field(event, "source"), "paused": True,
+                "generation": 0, "workers": {}, "slot": None}
+    require(state and actor == state["roles"]["controller"], "Wrong controller")
+    workers = state["workers"]
+    if action == "transfer":
+        successor = field(event, "controller")
+        require(state["paused"] and not state["slot"] and successor not in state["roles"].values()
+                and all(w.get("worker") != successor and w["phase"] != "launching"
+                        for w in workers.values()), "Unsafe controller transfer")
+        state["transfer"] = field(event, "evidence")
+        state["roles"]["controller"] = successor
+        return state
+    if action in ("pause", "resume"):
+        stamp = event.get("decision_at")
+        require(type(stamp) is int and stamp > state.get("decision_at", 0), "Stale decision")
+        state["decision_at"] = stamp
+        state["decision"] = field(event, "decision")
+        state["paused"] = action == "pause"
+        return state
+    issue = field(event, "issue").casefold()
+    if action in ("claim", "adopt"):
+        require(issue not in workers, "Already claimed")
+        if action == "adopt":
+            require(state["paused"], "Adopt only while paused")
+            field(event, "evidence")
+            session = field(event, "worker")
+            require(session not in state["roles"].values()
+                    and all(w.get("worker") != session for w in workers.values()), "Already bound")
+        else:
+            require(not state["paused"], "Paused")
+        require(type(event.get("release_required")) is bool, "Declare release requirement")
+        workers[issue] = {"claim": str(uuid.uuid4()), "phase": "launching",
+                          "release_required": event["release_required"]}
+        if action == "adopt":
+            workers[issue].update(worker=session, phase="local", evidence=event["evidence"])
+            if "release" in event:
+                require(acceptance(event["release"])["complete"], "Reconcile before adoption")
+                workers[issue]["release"] = event["release"]
+        return state
+    worker = workers[issue]
+    require(worker["claim"] == field(event, "claim"), "Stale claim")
+    if action == "cancel":
+        require(state["paused"] and worker["phase"] == "launching" and "worker" not in worker,
+                "Pause and reconcile an unbound claim first")
+        field(event, "decision")
+        field(event, "no_session_proof")
+        del workers[issue]
+        return state
+    session = field(event, "worker")
+    if action == "bind":
+        require(worker["phase"] == "launching" and session not in state["roles"].values()
+                and all(w.get("worker") != session for w in workers.values()), "Already bound")
+        worker.update(worker=session, phase="local")
+        return state
+    require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
+    slot = state["slot"]
+    owns = slot and slot["issue"] == issue
+    if action in ("request", "withdraw", "grant"):
+        request = event.get("request")
+        require(type(request) is int and request > 0, "Invalid request number")
+        if action != "request":
+            require(request == worker.get("request"), "Stale request")
+    if action == "request":
+        require(request > worker.get("request", 0) and "release" not in worker,
+                "Stale request or already released")
+        require(not state["paused"] and worker["phase"] == "local", "Request already pending or paused")
+        kind = field(event, "kind")
+        require(kind in ("check", "release", "shared"), "Unknown operation kind")
+        worker.update(phase="waiting", request=request, kind=kind, operation=field(event, "operation"),
+                      target=field(event, "target"))
+    elif action == "withdraw":
+        require(worker["phase"] == "waiting", "No pending request")
+        worker["phase"] = "local"
+    elif action == "grant":
+        require(not state["paused"] and not slot and worker["phase"] == "waiting",
+                "Paused, slot occupied or request missing")
+        state["slot"] = {"issue": issue, "worker": session, "kind": worker["kind"], "operation": worker["operation"],
+                         "target": worker["target"], "grant": str(uuid.uuid4()),
+                         "expires": now + 28800, "in_flight": False, "used": False}
+        worker["phase"] = "holding"
+    elif action in ("begin", "settle", "renew", "yield", "done"):
+        if owns:
+            require(slot["grant"] == field(event, "grant"), "Stale grant")
+        else:
+            require(action == "done" and worker["phase"] == "local" and "grant" not in event,
+                    "No matching slot")
+        if action == "begin":
+            require(not state["paused"] and slot["expires"] > now and not slot["in_flight"]
+                    and slot.get("used") is False and "release" not in slot
+                    and slot["target"] == field(event, "target")
+                    and slot["operation"] == field(event, "operation"), "Cannot start operation")
+            slot.update(in_flight=True, used=True)
+        elif action == "settle":
+            require(slot["in_flight"], "No operation in flight")
+            worker["evidence"] = field(event, "evidence")
+            if slot["kind"] == "release":
+                if "release" in event:
+                    require("no_effect_proof" not in event, "Conflicting outcome")
+                    track_release(slot, event["release"])
+                else:
+                    require("release" not in slot, "Deployment already recorded")
+                    worker["no_effect_proof"] = field(event, "no_effect_proof")
+            else:
+                require("release" not in event, "Release outside granted scope")
+            slot["in_flight"] = bool(slot.get("pending"))
+        elif action == "renew":
+            require(not state["paused"] and not slot["in_flight"], "Reconcile before renewal")
+            require("release" not in slot, "Already deployed")
+            slot.update(grant=str(uuid.uuid4()), expires=now + 28800, used=False)
+        else:
+            require(not owns or not slot["in_flight"], "Reconcile before handoff")
+            worker["evidence"] = field(event, "evidence")
+            if owns and "release" in slot:
+                worker["release"] = slot["release"]
+            if action == "done":
+                if worker["release_required"] or "release" in worker or "release" in event:
+                    require("release" in worker and worker["release"] == event.get("release"),
+                            "Receipt or release mismatch")
+                worker["phase"] = "done"
+            else:
+                worker["phase"] = "local"
+            if owns:
+                state["slot"] = None
+    else:
+        raise ValueError("Unknown action")
+    return state
+
+
+def profile(event, directory):
+    project = field(event, "project")
+    require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", project), "Invalid project key")
+    global_path = directory / "settings.json"
+    local_path = directory / "projects" / (project + ".json")
+    local = json.loads(local_path.read_text(encoding="utf-8-sig"))
+    require(local["project"] == project and local["schema"] == 1, "Wrong project or schema")
+    require(local["plugin_major"] == int(VERSION.split(".")[0]), "Upgrade requires approval")
+    layers = []
+    if global_path.exists():
+        layers.append(json.loads(global_path.read_text(encoding="utf-8-sig")))
+    layers.extend([local.get("settings", {}), event.get("task", {})])
+    return {"settings": settings(layers), "source": field(local, "source"),
+            "roles": local["roles"], "schedules": local["schedules"],
+            "policy": local.get("policy", [])}
+
+
+def run(event, path):
+    action = field(event, "action")
+    if action == "profile":
+        return profile(event, path.parent)
+    if action == "settings":
+        return settings(event.get("layers", []))
+    if action == "acceptance":
+        return acceptance(event)
+    if action == "status" and not path.exists():
+        return {}
+    if action == "status":
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    else:
+        configured = profile(event, path.parent)
+        db = sqlite3.connect(path)
+    try:
+        if action == "status":
+            return {name: json.loads(data) for name, data in db.execute("SELECT name,data FROM projects")
+                    if "project" not in event or event["project"] == name}
+        name = field(event, "project")
+        db.execute("CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT data FROM projects WHERE name=?", (name,)).fetchone()
+            state = json.loads(row[0]) if row else {}
+            require(type(event.get("generation")) is int and
+                    event["generation"] == state.get("generation", 0), "Read status again")
+            require(not state or state.get("schema") == 2, "Unsupported state version")
+            if action == "enroll":
+                source = configured["source"].casefold()
+                for (data,) in db.execute("SELECT data FROM projects"):
+                    require(json.loads(data)["source"].casefold() != source, "Source already enrolled")
+            now = int(time.time())
+            state = transition(state, event, now)
+            require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
+                    "Profile mismatch")
+            state.update(generation=event["generation"] + 1, schema=2, updated=now, version=VERSION)
+            db.execute("INSERT OR REPLACE INTO projects VALUES (?,?)", (name, json.dumps(state)))
+        return state
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=Path.home() / ".orchestrator" / "state.sqlite")
+    args = parser.parse_args()
+    try:
+        request = json.load(sys.stdin)
+        if request.get("action") not in ("profile", "status", "acceptance", "settings"):
+            host_actor = os.getenv("CODEX_THREAD_ID")
+            if host_actor:
+                require(host_actor == field(request, "actor"), "Wrong host session")
+        print(json.dumps({"version": VERSION, "result": run(request, args.db)}))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:
+        print(f"Queue refused the request: {error}", file=sys.stderr)
+        sys.exit(1)

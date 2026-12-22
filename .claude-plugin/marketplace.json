@@ -120,6 +120,17 @@
       "homepage": "https://github.com/DmitriyYukhanov/agent-plugins"
     },
     {
+      "name": "orchestrator",
+      "description": "Coordinate issue queues, recover interrupted worker sessions and verify releases through the project's existing tools.",
+      "version": "1.0.0",
+      "author": {
+        "name": "Dmitry Yuhanov"
+      },
+      "source": "./plugins/orchestrator",
+      "category": "workflow",
+      "homepage": "https://github.com/DmitriyYukhanov/agent-plugins"
+    },
+    {
       "name": "agent-dispatch",
       "description": "Run owner-approved GitHub issues locally through Claude Code or Codex, with optional verified SEO-incident intake.",
       "version": "1.4.1",

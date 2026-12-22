@@ -1,0 +1,16 @@
+---
+name: setup
+description: Connect a repository to an issue queue or migrate an existing project to orchestrator.
+---
+
+# Setup
+
+Follow the [queue protocol](../../references/protocol.md).
+
+Verify the repository, owner, connected identities and board. Exclude projects outside the approved scope. Verify issue-to-pr is installed before assigning development work. Discover active sessions, workers, timers, deployment targets, required reviews and any receipt or slot verifier. Read the actual release procedure. Identify who sends each notice and which action can trigger it. Check for automatic deployment on merge before proposing independent merge and production settings.
+
+Audit the roadmap with the plan skill. Resolve settings and propose only missing choices. Default to manual merge and production, one release owner and an independent issue during safe waits. Keep model overrides and existing release permissions. The settings describe preferences. Obtain authority for affected actions separately.
+
+Use the project's existing configuration location or propose an orchestrator.json with only overrides. Keep personal decisions, session IDs and credentials outside Git. Show the plan before changing project settings. Write the private local profile described in the protocol, preserving any project overrides. Verify the resolved profile against the host. Reuse verified role sessions or create distinct planner, controller and supervisor sessions. Prepare schedules paused. Hand enrollment to the controller with the source, verified IDs and exact owner decision. Activate only on explicit start. Check the first scheduled runs.
+
+For migration, reconcile in-flight work first. Stop the old dispatcher at a safe boundary, preserve all holds and bind each existing assignment before any new launch. Keep the old dispatcher stopped. A worker with an uncertain release must finish reconciliation under the original lock before transfer. Verify that only one controller can dispatch.

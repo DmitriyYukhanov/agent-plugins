@@ -1,0 +1,30 @@
+{
+  "controller": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "supervisor": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "control": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "diagnosis": [
+    "gpt-6.3-astra",
+    "medium"
+  ],
+  "development": [
+    "gpt-6.3-astra",
+    "medium"
+  ],
+  "complex": [
+    "gpt-6.3-astra",
+    "high"
+  ],
+  "mechanical": [
+    "gpt-6.2-sol",
+    "medium"
+  ]
+}

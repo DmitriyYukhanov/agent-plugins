@@ -1,0 +1,355 @@
+from contextlib import closing
+import json
+import os
+import sqlite3
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLI = Path(__file__).resolve().parents[1] / "scripts" / "queue.py"
+
+
+class QueueTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="orchestrator-test-")
+        self.addCleanup(temp.cleanup)
+        self.db = Path(temp.name) / "queue.sqlite"
+        self.generation = 0
+        folder = self.db.parent / "projects"
+        folder.mkdir()
+        spec = dict(project="board", source="org/repo#1", schema=1, plugin_major=1,
+                    roles=dict(controller="control", supervisor="watch", planner="plan"),
+                    schedules={})
+        (folder / "board.json").write_text(json.dumps(spec))
+
+    def send(self, action, *, reject=False, **fields):
+        data = {"action": action, "actor": "control", "project": "board",
+                "generation": self.generation}
+        if action in ("request", "withdraw", "grant"):
+            data["request"] = 1
+        if action in ("resume", "pause"):
+            data["decision_at"] = self.generation + 1
+        data.update(fields)
+        process = subprocess.run([sys.executable, "-B", str(CLI), "--db", str(self.db)],
+                                 input=json.dumps(data), text=True, capture_output=True,
+                                 env=dict(os.environ, CODEX_THREAD_ID="control"))
+        if reject:
+            self.assertEqual(process.returncode, 1)
+            self.assertIn("Queue refused", process.stderr)
+            self.assertEqual(process.stdout, "")
+            return
+        self.assertEqual(process.returncode, 0, process.stderr)
+        state = json.loads(process.stdout)["result"]
+        if action not in ("profile", "settings", "status", "acceptance"):
+            self.generation += 1
+            self.assertEqual(state["generation"], self.generation)
+        return state
+
+    def enroll(self):
+        return self.send("enroll", controller="control", planner="plan",
+                         supervisor="watch", source="org/repo#1")
+
+    def assign(self, number="org/repo#2", worker="work", release=True):
+        state = self.send("claim", issue=number, release_required=release)
+        identity = dict(issue=number, worker=worker, claim=state["workers"][number]["claim"])
+        self.send("bind", **identity)
+        return identity
+
+    def start(self):
+        self.enroll()
+        self.send("resume", decision="approved")
+        owner = self.assign()
+        scope = dict(operation="release", target="prod")
+        self.send("request", **owner, kind="release", **scope)
+        state = self.send("grant", **owner)
+        owner["grant"] = state["slot"]["grant"]
+        self.send("begin", **owner, **scope)
+        return owner
+
+    def test_profile_and_session_identity(self):
+        folder = self.db.parent / "projects"
+        (self.db.parent / "settings.json").write_text('{"controller_hours":2}')
+        spec = dict(project="app", source="org/repo#1", schema=1, plugin_major=1,
+                    roles=dict(controller="control", supervisor="watch", planner="plan"),
+                    schedules={}, settings={"controller_hours": 3})
+        (folder / "app.json").write_text(json.dumps(spec))
+        self.assertEqual(self.send("profile", project="app")["settings"]["controller_hours"], 3)
+        self.assertEqual(self.send("profile", project="app", task={"controller_hours": 5})
+                         ["settings"]["controller_hours"], 5)
+        self.send("profile", project="../app", reject=True)
+        self.send("enroll", project="app", **spec["roles"], source="other", reject=True)
+        self.send("enroll", project="app", **spec["roles"], source=spec["source"])
+        self.send("resume", project="app", actor="watch", decision="go", reject=True)
+
+        spec["roles"]["supervisor"] = "new-watch"
+        (folder / "app.json").write_text(json.dumps(spec))
+        self.send("adopt", project="app", issue="task", worker="new-watch",
+                  evidence="ref", release_required=False, reject=True)
+
+    def test_invalid_key(self):
+        self.send("enroll", project="../app", controller="control", planner="plan",
+                  supervisor="watch", source="org/repo#1", reject=True)
+
+    def test_empty_after_failure(self):
+        self.send("resume", decision="bad", reject=True)
+        self.assertEqual(self.send("status"), {})
+
+    def test_late_result(self):
+        owner = self.start()
+        self.send("settle", **owner, evidence="aborted", no_effect_proof="checked")
+        self.send("begin", **owner, operation="release", target="prod", reject=True)
+        updated = self.send("renew", **owner)["slot"]
+        self.send("begin", **dict(owner, grant=updated["grant"]), operation="release", target="prod")
+        self.send("settle", **owner, evidence="old", no_effect_proof="old", reject=True)
+        self.assertTrue(self.send("status")["board"]["slot"]["in_flight"])
+
+    def test_late_withdraw(self):
+        self.enroll()
+        self.send("resume", decision="start")
+        owner = self.assign()
+        self.send("request", **owner, request=1, kind="check", target="lab", operation="test")
+        self.send("withdraw", **owner, request=1)
+        self.send("request", **owner, request=2, kind="release", target="prod", operation="ship")
+        self.send("withdraw", **owner, request=1, reject=True)
+        self.send("grant", **owner, request=1, reject=True)
+        self.send("grant", **owner, request=2)
+        self.send("yield", **owner, grant=self.send("status")["board"]["slot"]["grant"], evidence="ok")
+        self.send("request", **owner, request=2, kind="check", target="lab", operation="test", reject=True)
+
+    def test_adopt_verified_release(self):
+        self.enroll()
+        release = dict(revision="a", deployed="a", proof="run", verified=True, required=[],
+                       skip_reason="technical")
+        state = self.send("adopt", issue="app#1", release_required=True, worker="existing",
+                          evidence="proof", release=release)
+        owner = dict(issue="app#1", worker="existing", claim=state["workers"]["app#1"]["claim"])
+        self.send("done", **owner, release=release, evidence="accepted")
+
+    def test_yield_after_verified_release(self):
+        owner = self.start()
+        release = dict(revision="a", deployed="a", proof="run", verified=True, required=[],
+                       skip_reason="technical")
+        self.send("settle", **owner, evidence="live", release=release)
+        self.send("yield", **owner, evidence="manual acceptance")
+        owner.pop("grant")
+        self.send("done", **owner, release=release, evidence="accepted")
+
+    def test_late_decision(self):
+        self.enroll()
+        self.send("resume", decision="start", decision_at=100)
+        self.send("pause", decision="hold", decision_at=200)
+        self.send("resume", decision="start", decision_at=100, reject=True)
+        self.assertTrue(self.send("status")["board"]["paused"])
+        self.send("resume", decision="new", decision_at=300)
+
+    def test_migrated_issue_key(self):
+        self.enroll()
+        self.send("adopt", issue="org/repo#2", worker="old", release_required=False, evidence="ref")
+        self.send("resume", decision="start")
+        self.send("claim", issue="Org/Repo#2", release_required=True, reject=True)
+
+    def test_unknown_legacy_slot(self):
+        owner = self.start()
+        self.send("settle", **owner, evidence="live", release=dict(
+            revision="a", deployed="a", verified=True, proof="live", required=[], skip_reason="technical"))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            state = json.loads(db.execute("SELECT data FROM projects").fetchone()[0])
+            del state["slot"]["used"]
+            db.execute("UPDATE projects SET data=?", (json.dumps(state),))
+        self.send("begin", **owner, operation="release", target="prod", reject=True)
+
+    def test_receipt_identity(self):
+        release = dict(revision="a", deployed="a", verified=True, proof="live")
+        for value in ("feed ", " feed", "x" * 513):
+            self.send("acceptance", **release, required=[value], reject=True)
+        self.send("acceptance", **release, required=["x" * 512])
+
+    def test_reconcile_one_destination(self):
+        owner = self.start()
+        release = dict(revision="a", deployed="a", verified=True, proof="live", required=["a","b"],
+                       receipts=[dict(destination=x, revision="a", result="UNKNOWN") for x in "ab"])
+        self.send("settle", **owner, evidence="live", release=release)
+        release["receipts"][0].update(result="SENT", message_id=1, reconciliation="checked a")
+        release["reconciliation"] = "checked a"
+        self.send("settle", **owner, evidence="first", release=release)
+        release["receipts"][1].update(result="NOT_SENT")
+        self.send("settle", **owner, evidence="second", release=release, reject=True)
+
+    def test_new_attempt_rejects_old_reconciliation(self):
+        owner = self.start()
+        receipt = dict(revision="a", destination="topic", result="UNKNOWN", attempt=1)
+        release = dict(revision="a", deployed="a", proof="run", verified=True,
+                       required=["topic"], receipts=[receipt])
+        self.send("settle", **owner, release=release, evidence="timeout")
+        receipt.update(result="NOT_SENT", reconciliation="check1")
+        self.send("settle", **owner, release=release, evidence="checked")
+        receipt.pop("reconciliation")
+        receipt.update(result="UNKNOWN", attempt=2)
+        self.send("settle", **owner, release=release, evidence="timeout2")
+        receipt.update(result="NOT_SENT", attempt=1, reconciliation="check1")
+        self.send("settle", **owner, release=release, evidence="stale", reject=True)
+        self.assertEqual(self.send("status")["board"]["slot"]["pending"], {"topic":"UNKNOWN"})
+        receipt.update(result="SENT", attempt=2, reconciliation="check2", message_id=123)
+        self.send("settle", **owner, release=release, evidence="confirmed")
+        self.send("done", **owner, release=release, evidence="accepted")
+
+    def test_one_queue_per_source(self):
+        self.enroll()
+        self.send("resume", decision="go", decision_at=100)
+        self.send("pause", decision="stop", decision_at=200)
+        directory = self.db.parent / "projects"
+        spec = json.loads((directory / "board.json").read_text())
+        spec["project"] = "duplicate"
+        (directory / "duplicate.json").write_text(json.dumps(spec))
+        self.send("enroll", project="duplicate", generation=0, source=spec["source"], **spec["roles"], reject=True)
+
+    def test_cancel_only_confirmed_unlaunched_claim(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        bound = self.assign()
+        issue = "org/repo#3"
+        claim = self.send("claim", issue=issue, release_required=False)["workers"][issue]["claim"]
+        pending = dict(issue=issue, claim=claim, decision="cancelled", no_session_proof="lookup-1")
+        self.send("cancel", **pending, reject=True)
+        self.send("pause", decision="stop")
+        self.send("cancel", **bound, decision="cancelled", no_session_proof="lookup-2", reject=True)
+        for key in ("claim", "decision", "no_session_proof"):
+            self.send("cancel", **{**pending, key: ""}, reject=True)
+        state = self.send("cancel", **pending)
+        self.assertNotIn(issue, state["workers"])
+        self.assertIn(bound["issue"], state["workers"])
+        file = self.db.parent / "projects" / "board.json"
+        spec = json.loads(file.read_text())
+        spec["roles"]["controller"] = "successor"
+        file.write_text(json.dumps(spec))
+        self.assertTrue(self.send("transfer", controller="successor", evidence="approval")["paused"])
+
+    def test_replace_controller_preserves_pause(self):
+        self.enroll()
+        self.send("resume", decision="go", decision_at=100)
+        self.send("pause", decision="stop", decision_at=200)
+        file = self.db.parent / "projects" / "board.json"
+        spec = json.loads(file.read_text())
+        spec["roles"]["controller"] = "successor"
+        file.write_text(json.dumps(spec))
+        state = self.send("transfer", controller="successor", evidence="approval")
+        self.assertTrue(state["paused"])
+        self.assertEqual(state["decision_at"], 200)
+        self.assertEqual(state["roles"]["controller"], "successor")
+
+    def test_old_schema_is_read_only(self):
+        self.enroll()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            state = json.loads(db.execute("SELECT data FROM projects").fetchone()[0])
+            state["schema"] = 1
+            db.execute("UPDATE projects SET data=?", (json.dumps(state),))
+        self.send("resume", decision="old state", reject=True)
+
+    def test_settings(self):
+        defaults = self.send("settings")
+        self.assertEqual(defaults["models"]["development"][1], "medium")
+        self.assertEqual(defaults["models"]["complex"][1], "high")
+        self.assertEqual(defaults["supervisor_hours"], 6)
+        profile = self.send("settings", layers=[{"merge": "automatic"},
+                                                {"controller_hours": 2}])
+        self.assertEqual((profile["merge"], profile["production"]), ("automatic", "manual"))
+        self.send("settings", layers=[{"production": "yes"}], reject=True)
+        self.assertFalse(self.db.exists())
+
+    def test_migration_and_pause(self):
+        self.assertTrue(self.enroll()["paused"])
+        self.send("claim", issue="task", release_required=False, reject=True)
+        self.send("adopt", issue="task", release_required=False, evidence="check", worker="existing")
+        self.send("resume", actor="watch", decision="test", reject=True)
+        self.send("resume", decision="start")
+        self.send("claim", issue="task", release_required=False, reject=True)
+        self.send("pause", decision="stale", generation=1, reject=True)
+        self.assertEqual(self.send("status")["board"]["workers"]["task"]["worker"], "existing")
+
+    def test_lost_launch_and_duplicate_request(self):
+        self.enroll()
+        self.send("resume", decision="start")
+        owner = self.assign()
+        self.send("claim", issue=owner["issue"], release_required=True, reject=True)
+        self.send("bind", **owner, reject=True)
+        self.send("request", **owner, kind="check", operation="check", target="lab")
+        self.send("request", **owner, kind="check", operation="check", target="lab", reject=True)
+        self.send("withdraw", **owner)
+        self.send("done", **owner, evidence="local", reject=True)
+
+    def test_transfer(self):
+        owner = self.start()
+        other = self.assign("org/repo#3", "next", False)
+        result = self.send("done", **other, evidence="test")
+        self.assertEqual(result["slot"]["grant"], owner["grant"])
+        self.send("yield", **owner, evidence="timeout", reject=True)
+        self.send("renew", **owner, reject=True)
+        self.send("settle", **owner, evidence="confirmed no changes", no_effect_proof="checked log")
+        rotated = self.send("renew", **owner)["slot"]
+        self.send("yield", **owner, evidence="stale", reject=True)
+        owner["grant"] = rotated["grant"]
+        self.assertIsNone(self.send("yield", **owner, evidence="safe")["slot"])
+        self.send("begin", **owner, operation="release", target="prod", reject=True)
+
+    def test_interrupted_before_first_receipt(self):
+        owner = self.start()
+        self.send("settle", **owner, evidence="timed out", reject=True)
+        self.send("yield", **owner, evidence="no result", reject=True)
+        self.send("pause", decision="hold")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            state = json.loads(db.execute("SELECT data FROM projects").fetchone()[0])
+            state["slot"]["expires"] = 1
+            db.execute("UPDATE projects SET data=?", (json.dumps(state),))
+        self.send("resume", decision="resume")
+        other = self.assign("org/repo#5", "other")
+        self.send("request", **other, kind="shared", target="prod", operation="merge")
+        self.send("grant", **other, reject=True)
+        self.send("renew", **owner, reject=True)
+        self.send("settle", **owner, evidence="stopped", no_effect_proof="audit-123")
+        self.send("begin", **owner, operation="release", target="prod", reject=True)
+        self.send("yield", **owner, evidence="safe")
+        self.send("grant", **other)
+
+    def test_delivery_is_separate_from_deployment(self):
+        owner = self.start()
+        release = dict(revision="a", deployed="a", proof="deployment-42", verified=True,
+                       required=["feed", "topic"], receipts=[
+                           dict(revision="a", destination="feed", result="SENT", message_id=1),
+                           dict(revision="a", destination="topic", result="UNKNOWN")])
+        self.send("settle", **owner, release=dict(release, deployed="b"), evidence="bad", reject=True)
+        state = self.send("settle", **owner, release=release, evidence="deployment-42")
+        self.assertEqual(state["slot"]["pending"], {"topic": "UNKNOWN"})
+        self.send("yield", **owner, evidence="timeout", reject=True)
+        self.send("settle", **owner, evidence="omit", reject=True)
+        self.send("settle", **owner, evidence="omit", no_effect_proof="stale", reject=True)
+        self.send("done", **owner, evidence="partial", release=release, reject=True)
+        release["receipts"][1].update(result="SENT", message_id=2)
+        self.send("settle", **owner, evidence="unconfirmed", release=release, reject=True)
+        release["receipts"][1]["reconciliation"] = "topic history"
+        state = self.send("settle", **owner, evidence="recovered", release=release)
+        self.assertFalse(state["slot"]["in_flight"])
+        self.send("begin", **owner, operation="release", target="prod", reject=True)
+        self.send("done", **owner, evidence="accepted", release=release)
+        self.send("done", **owner, evidence="again", release=release, reject=True)
+        final = self.send("status")["board"]
+        self.assertIsNone(final["slot"])
+        self.assertEqual(final["workers"][owner["issue"]]["release"], release)
+
+    def test_technical_release_and_bad_receipts(self):
+        info = dict(revision="a", deployed="a", proof="run", verified=True, required=[])
+        self.send("acceptance", **info, reject=True)
+        self.assertTrue(self.send("acceptance", **info, skip_reason="technical")["complete"])
+        info["required"] = ["team"]
+        self.assertEqual(self.send("acceptance", **info)["pending"], {"team": "MISSING"})
+        receipt = dict(revision="a", destination="team", result="NOT_SENT")
+        self.assertFalse(self.send("acceptance", **info, receipts=[receipt])["complete"])
+        for bad in (dict(receipt, revision="b"), dict(receipt, destination="other"),
+                    dict(receipt, result="SENT"), dict(receipt, result="SENT", message_id=True)):
+            self.send("acceptance", **info, receipts=[bad], reject=True)
+        self.send("acceptance", **info, receipts=[receipt, receipt], reject=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
