@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "controller_hours": 1,
+  "supervisor_hours": 6,
+  "parallelism": "opportunistic",
+  "merge": "manual",
+  "production": "manual",
+  "announcements": "project",
+  "models": {}
+}

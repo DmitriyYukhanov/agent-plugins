@@ -77,6 +77,7 @@ refresh commands, and a possible later marketplace ID change.
 | [implementation-prd](#implementation-prd) | Write specs, contracts, data models, and test plans | Shared skills |
 | [issue-to-pr](#issue-to-pr) | Take GitHub issues to reviewed pull requests | Claude Code or Codex |
 | [learning-guide](#learning-guide) | Build interactive HTML learning guides | Shared skills; Node.js required |
+| [orchestrator](#orchestrator) | Coordinate issue queues and verify release handoffs | Codex Desktop and Python 3.10+ |
 | [python-dev](#python-dev) | Develop and test Python projects | Shared skills |
 | [seo-pulse](#seo-pulse) | Review Search Console evidence and maintain weekly signal issues | Shared skill; Python and GSC access required |
 | [tg-essentials](#tg-essentials) | Manage Telegram chats, alerts, and announcements | Shared skills; account and dependencies required |
@@ -133,6 +134,14 @@ Analyze an artifact into a tour specification, then render an interactive HTML
 guide with navigation, quizzes, and embedded sources. Node.js runs the bundled
 renderer; diagrams require access to the documented CDN.
 [Documentation](./plugins/learning-guide/README.md).
+
+### orchestrator
+
+Install with `codex plugin add orchestrator@dmitriy-claude-plugins` from a catalog that includes this version.
+Use [setup](plugins/orchestrator/skills/setup/SKILL.md) to review an existing issue queue
+or plan a new one. The [desktop adapter](plugins/orchestrator/adapters/codex.md) uses
+project chats and scheduled checks. Python 3.10+ runs the [local queue](plugins/orchestrator/references/protocol.md).
+Each project keeps its own approval rules, deployment commands and notification receipts.
 
 ### python-dev
 
