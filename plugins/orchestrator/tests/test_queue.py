@@ -225,11 +225,11 @@ class QueueTests(unittest.TestCase):
         self.send("resume", decision="go")
         args = dict(issue="app#1", worker="existing", claim=state["workers"]["app#1"]["claim"],
                     kind="correction", corrects=rev, operation="fix", target="prod", decision="approved")
-        for invalid in (rev.upper(), rev[:8], "HEAD", "b" * 39):
+        for invalid in (rev.upper(), rev[:8], "HEAD", "b" * 39, "b" * 64):
             self.send("request", **args, revision=invalid, reject=True)
         self.send("request", **args, revision="b" * 40)
 
-    def test_old_abbreviation_cannot_be_redeployed_as_full_revision(self):
+    def test_legacy_revision_rejects_shorter_longer_and_full_aliases(self):
         self.enroll()
         full = "89dbfd03" + "c" * 32
         initial = dict(revision=full[:8], deployed=full[:8], proof="live", verified=True, required=[],
@@ -240,6 +240,9 @@ class QueueTests(unittest.TestCase):
         owner = dict(issue="app#1", worker="existing", claim=state["workers"]["app#1"]["claim"])
         scope = dict(operation="fix", target="prod")
         rev = "a" * 40
+        for alias in (full[:9], full[:7].upper(), full, "HEAD", "1234dead"):
+            self.send("request", **owner, **scope, kind="correction", corrects=full[:8],
+                      revision=alias, decision="approved", reject=True)
         self.send("request", **owner, **scope, kind="correction", corrects=full[:8],
                   revision=rev, decision="approved")
         grant = self.send("grant", **owner)["slot"]["grant"]
@@ -249,6 +252,44 @@ class QueueTests(unittest.TestCase):
         self.send("yield", **owner, grant=grant, evidence="acceptance")
         self.send("request", **owner, **scope, kind="correction", request=2, corrects=rev,
                   revision=full.upper(), decision="approved", reject=True)
+
+    def test_squash_correction_holds_the_grant_until_the_merged_revision_is_verified(self):
+        owner = self.start()
+        old, tree, new = "a" * 40, "b" * 40, "c" * 40
+        first = dict(revision=old, deployed=old, verified=True, proof="live", required=[],
+                     skip_reason="internal")
+        self.send("settle", **owner, evidence="live", release=first)
+        self.send("yield", **owner, evidence="pilot")
+        owner.pop("grant")
+        scope = dict(operation="merge and fix", target="prod")
+        args = dict(**owner, **scope, request=2, kind="correction", corrects=old, decision="approved")
+        for invalid in (tree[:8], "d" * 64, "z" * 40):
+            self.send("request", **args, tree=invalid, reject=True)
+        self.send("request", **args, tree=tree, revision=new, reject=True)
+        self.send("request", **args, tree=tree)
+        slot = self.send("grant", **owner, request=2)["slot"]
+        held = dict(**owner, grant=slot["grant"])
+        pin = dict(**held, request=2, tree=tree, revision=new, evidence="merged tree matches")
+        self.send("pin", **pin, reject=True)
+        self.send("begin", **held, **scope, tree=old, reject=True)
+        self.send("begin", **held, **scope, tree=tree)
+        fixed = dict(first, revision=new, deployed=new, proof="fixed")
+        self.send("settle", **held, evidence="early", release=fixed, reject=True)
+        for change in (dict(tree=old), dict(revision=old), dict(revision=tree), dict(revision=new[:8]),
+                       dict(grant="other"), dict(request=1), dict(evidence="")):
+            self.send("pin", **{**pin, **change}, reject=True)
+        self.send("pause", decision="hold")
+        self.send("pin", **pin, reject=True)
+        self.send("resume", decision="go")
+        pinned = self.send("pin", **pin)["slot"]
+        self.assertEqual((pinned["grant"], pinned["revision"]), (held["grant"], new))
+        self.send("pin", **dict(pin, revision="d" * 40), reject=True)
+        self.send("settle", **held, evidence="merged", no_effect_proof="none", reject=True)
+        self.send("yield", **held, evidence="early", reject=True)
+        self.send("settle", **held, evidence="live", release=fixed)
+        result = self.send("done", **held, evidence="accepted", release=fixed)
+        self.assertEqual(result["workers"][owner["issue"]]["previous_releases"], [first])
+        self.assertIsNone(result["slot"])
 
     def test_late_decision(self):
         self.enroll()

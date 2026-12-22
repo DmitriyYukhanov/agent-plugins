@@ -121,17 +121,28 @@ def releases(worker):
     return [*worker.get("previous_releases", []), worker["release"]]
 
 
+def correction_target(obj):
+    require(("tree" in obj) != ("revision" in obj), "Supply either a tree or a revision")
+    key = "tree" if "tree" in obj else "revision"
+    return key, field(obj, key)
+
+
+def check_git_id(value, previous):
+    require(len(value) in (40, 64) and re.fullmatch(r"[a-fA-F0-9]+", value), "Expected a full Git ID")
+    if re.fullmatch(r"[a-fA-F0-9]{40,64}", previous):
+        require(len(value) == (40 if len(previous) == 40 else 64), "Git ID format changed")
+
+
 def check_revision(worker, candidate):
-    current = worker["release"]["revision"]
     candidate = candidate.casefold()
-    full = len(candidate) in (40, 64) and re.fullmatch(r"[a-fA-F0-9]+", candidate)
-    if len(current) in (40, 64) and re.fullmatch(r"[a-fA-F0-9]+", current):
-        require(full and len(candidate) == len(current), "Expected a full revision ID")
     for prior in releases(worker):
         old = prior["revision"].casefold()
-        # A legacy record can contain an abbreviated Git ID. A matching prefix is ambiguous.
-        require(candidate != old and not (full and len(old) >= 4 and candidate.startswith(old)),
-                "Revision already deployed or matches a prior abbreviation")
+        # Legacy Git records may have only a prefix. Never accept another abbreviation.
+        if re.fullmatch(r"[a-f0-9]{4,64}", old):
+            check_git_id(candidate, old)
+            require(not candidate.startswith(old), "Revision already deployed or ambiguous")
+        else:
+            require(candidate != old, "Revision already deployed")
 
 
 def sent_ids(release):
@@ -204,7 +215,7 @@ def transition(state, event, now):
     require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
     slot = state["slot"]
     owns = slot and slot["issue"] == issue
-    if action in ("request", "withdraw", "grant"):
+    if action in ("request", "withdraw", "grant", "pin"):
         request = event.get("request")
         require(type(request) is int and request > 0, "Invalid request number")
         if action != "request":
@@ -217,10 +228,13 @@ def transition(state, event, now):
         if kind == "correction":
             require("release" in worker and field(event, "corrects") == worker["release"]["revision"],
                     "Correction must identify the current release")
-            revision = field(event, "revision")
-            check_revision(worker, revision)
-            worker["correction"] = dict(corrects=event["corrects"], revision=revision,
-                                        decision=field(event, "decision"))
+            key, value = correction_target(event)
+            if key == "tree":
+                check_git_id(value, event["corrects"])
+            else:
+                check_revision(worker, value)
+            worker["correction"] = {"corrects": event["corrects"], key: value,
+                                    "decision": field(event, "decision")}
         elif kind == "release":
             require("release" not in worker, "Already deployed")
         if "release" in worker:
@@ -240,7 +254,7 @@ def transition(state, event, now):
         if worker["kind"] == "correction":
             state["slot"].update(worker["correction"])
         worker["phase"] = "holding"
-    elif action in ("begin", "settle", "renew", "yield", "done"):
+    elif action in ("begin", "pin", "settle", "renew", "yield", "done"):
         if owns:
             require(slot["grant"] == field(event, "grant"), "Stale grant")
         else:
@@ -248,12 +262,22 @@ def transition(state, event, now):
                     "No matching slot")
         if action == "begin":
             if slot["kind"] == "correction":
-                require(field(event, "revision") == slot["revision"], "Wrong corrective revision")
+                require(correction_target(event) == correction_target(slot), "Wrong correction target")
             require(not state["paused"] and slot["expires"] > now and not slot["in_flight"]
                     and slot.get("used") is False and "release" not in slot
                     and slot["target"] == field(event, "target")
                     and slot["operation"] == field(event, "operation"), "Cannot start operation")
             slot.update(in_flight=True, used=True)
+        elif action == "pin":
+            # A squash commit ID is only known after the merge. Keep the same grant.
+            require(not state["paused"] and slot["expires"] > now and slot["in_flight"]
+                    and slot["kind"] == "correction" and "revision" not in slot
+                    and field(event, "tree") == slot.get("tree"), "Cannot pin this merge")
+            revision = field(event, "revision")
+            check_git_id(revision, slot["tree"])
+            require(revision.casefold() != slot["tree"].casefold(), "Expected the merged commit ID")
+            check_revision(worker, revision)
+            slot.update(revision=revision, merge_proof=field(event, "evidence"))
         elif action == "settle":
             require(slot["in_flight"], "No operation in flight")
             worker["evidence"] = field(event, "evidence")
@@ -263,12 +287,12 @@ def transition(state, event, now):
                     release = event["release"]
                     track_release(slot, release)
                     if slot["kind"] == "correction":
-                        require(release["revision"] == slot["revision"], "Wrong corrective revision")
+                        require(release["revision"] == slot.get("revision"), "Unpinned or wrong revision")
                         sent = sent_ids(release)
                         require(all(sent.isdisjoint(sent_ids(old)) for old in releases(worker)),
                                 "Receipt belongs to an earlier release")
                 else:
-                    require("release" not in slot, "Deployment already recorded")
+                    require("release" not in slot and "merge_proof" not in slot, "Effect already recorded")
                     worker["no_effect_proof"] = field(event, "no_effect_proof")
             else:
                 require("release" not in event, "Release outside granted scope")
