@@ -32,6 +32,14 @@ The profile command applies `settings.json` (default `~/.orchestrator/settings.j
 4. For a held slot supply grant on every transition. Before notifying the worker, `begin` with the exact operation and target. Group related checks and the authorized release in a single sequence. Keep it in flight until the worker reports a safe outcome. A timeout, expiration, interruption, failed handoff or unresolved external effect freezes transfer. Verify external results before `settle` with evidence. If a release sequence stopped before any external change, include no_effect_proof referencing the independent verification. This exception ends at the first external effect. When the deployment is verified, include the release object below even for pending delivery. Read back pending and in_flight. While pending, the only recovery is another settle with the same revision and required destinations, preserving all SENT receipts. Number each destination's attempts from 1 using `attempt`. Only a new send after NOT_SENT increments it. Resolve UNKNOWN with the original attempt and a reconciliation evidence reference in that receipt. Never treat a successful state write as proof of delivery. A grant permits one begin. Use `renew` to rotate a settled grant before another attempt.
 5. `yield` takes evidence of a safe stop. A verified release survives yield. Keep the claim for acceptance and use a new request number for each protected sequence. `done` takes evidence of acceptance, plus the same release object for release work. Only the matching grant can release the slot. Local completion needs no grant. Keep required publication receipts outside disposable worktrees. If the project has an unresolved effect, record the blocker in the issue and retain ownership until resolved.
 
+## Shortest safe handoff
+
+For a fresh, approved request on a free slot use `reserve` with the same fields as `request`, including the worker's request number. This performs request and grant in one transaction and advances generation once. Failure records neither. Reconcile on refusal or timeout. Never reserve a pending request again.
+
+- Start with profile and status. Recheck authority, dependencies and readiness. Respect older pending work. Reserve, write and verify any project lock, then begin. If the lock write fails or the records disagree, keep the same unused grant. Do not begin or notify the worker. Reconcile under that grant before proceeding. Compare the final state with the lock before handoff.
+- On return read fresh status, verify external evidence and settle. Inspect the returned slot. If safe, remove the matching project lock, then yield or finish. Verify the final result.
+- Each write returns the committed state. Use its generation directly between steps. Keep fresh reads after interruptions and at handoff boundaries.
+
 ## After a verified release
 
 After any post-release request, local `done` requires the last request number supplied by the worker, even after withdrawal. Never fill it in from the ledger. Use `check` for verification within project limits and `shared` for other approved operations that leave the deployed revision unchanged, such as a routing rollback. Neither can deploy, resend notices or replace the release record. Never count a rollback as acceptance of a failed change.
@@ -41,6 +49,14 @@ For an authorized fix verify the current deployment and release gates. Request `
 If the commit ID depends on a merge, use the reviewed integration `tree` in place of `revision` at request and begin. This requires a separate deploy step. Stop if the merge can deploy automatically. Keep the grant through the merge. Before deployment the worker sends PIN once with the same grant and request number, the merged commit ID (`revision`), its full `tree` ID and evidence. The controller independently verifies the approved head, base, merged commit and matching tree, then records `pin` with those fields. The CLI compares IDs and stores the evidence reference. Wait for confirmation of the pinned revision and recheck ownership before deploying. Hold on any mismatch.
 
 At `settle` supply the release object for that exact revision. Check only the new release range for notices. Never reuse an earlier delivery or notify the previous range again. Pending delivery holds the slot. On `yield` or `done` the new release replaces `release` and its predecessor moves to `previous_releases`. Complete with the latest release object.
+
+## Recurring problems
+
+Look for the same failed handoff, duplicate wake, repeated approval request or redundant queue read in two distinct operations. A redundant read repeats a successful result at the same generation with no intervening wait, error, lock check or required verification. Exclude retries after changed inputs and legitimate owner waits. Count one incident per operation.
+
+Use the owner's private `control.json` beside the database if configured. For example, `{"host":"local","center":"session-id"}` identifies the owner's approved destination. Verify the host and session against the owner's setup before sending. For a new pattern the supervisor checks the destination history and sends one internal observation per project and symptom with two turn references. Skip known open findings. If the destination, history or authorization is uncertain, keep the observation in the supervisor report. Never forward raw logs or credentials.
+
+On a portfolio review the center also compares individual observations from recent supervisor reports. One occurrence in each of two projects counts if the cause matches. Verify both operations, group by cause and report impact, a proposed fix and a regression check. Separate cached input, uncached input and output where measured. Record the finding in the existing maintenance task when authorized. Suppress repeats until a verified fix regresses. Never change a queue, wake a worker or deploy in response to an observation.
 
 ## Release evidence
 

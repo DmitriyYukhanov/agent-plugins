@@ -11,4 +11,6 @@ Check the controller's last activity, schedule, pending changes and outstanding 
 
 For a confirmed omission send the controller one evidence link and one action. Verify its response. Do not retry an uncertain message. Restore an accidentally stopped controller timer only with positive evidence of an active authorized queue, eligible work and no intentional pause or pending approval. Verify the next scheduled run. Never dispatch, grant, merge, send product notices or deploy.
 
+During an existing active check, compare up to three recent completed controller turns for [recurring problems](../../references/protocol.md#recurring-problems). Keep a single suspected occurrence with its turn reference in the silent report for cross-project comparison. Skip unchanged evidence and intentional pauses. Never add a polling loop.
+
 Report a persistent blocker once. Preserve owner holds. Keep routine checks silent and stop at an accepted boundary. If a defect affects multiple projects, look for an existing plugin issue and record a sanitized reproduction and regression case within the authorized tracker scope.

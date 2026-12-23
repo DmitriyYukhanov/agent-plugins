@@ -68,6 +68,46 @@ class QueueTests(unittest.TestCase):
         self.send("begin", **owner, **scope)
         return owner
 
+    def test_reserve_keeps_begin_separate_and_rolls_back_busy_request(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        first = self.assign()
+        second = self.assign("org/repo#3", "next")
+        scope = dict(operation="verify", target="lab")
+        args = dict(request=1, kind="check", **scope)
+        self.send("reserve", **first, **dict(args, request=0), reject=True)
+        s = self.send("reserve", **first, **args)
+        grant = s["slot"]["grant"]
+        self.assertFalse(s["slot"]["in_flight"])
+        self.send("reserve", **second, **args, reject=True)
+        self.assertEqual(self.send("status")["board"], s)
+        self.send("pause", decision="hold")
+        self.send("begin", **first, **scope, grant=grant, reject=True)
+        self.send("yield", **first, grant=grant, evidence="unused")
+        self.send("reserve", **second, **args, reject=True)
+        self.send("resume", decision="go")
+        self.send("reserve", **first, **args, reject=True)
+        s = self.send("reserve", **second, **args)
+        self.send("begin", **second, **scope, grant=s["slot"]["grant"])
+
+    def test_reserved_slot_survives_interrupted_handoff(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign()
+        scope = dict(operation="verify", target="lab")
+        args = dict(**owner, request=1, kind="check", **scope)
+        reserved = self.send("reserve", **args)
+        # A failed project lock write leaves the controller with an unused grant.
+        self.send("reserve", **args, reject=True)
+        recovered = self.send("status")["board"]
+        self.assertEqual(recovered, reserved)
+        held = dict(**owner, grant=recovered["slot"]["grant"])
+        self.send("begin", **held, **scope)
+        self.send("begin", **held, **scope, reject=True)
+        self.send("settle", **held, evidence="passed on retry")
+        result = self.send("yield", **held, evidence="safe")
+        self.assertIsNone(result["slot"])
+
     def test_profile_and_session_identity(self):
         folder = self.db.parent / "projects"
         (self.db.parent / "settings.json").write_text('{"controller_hours":2}')

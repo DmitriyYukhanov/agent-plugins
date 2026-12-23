@@ -379,6 +379,10 @@ def run(event, path):
                 for (data,) in db.execute("SELECT data FROM projects"):
                     require(json.loads(data)["source"].casefold() != source, "Source already enrolled")
             now = int(time.time())
+            if action == "reserve":
+                # Both checks run in the same transaction. The project lock still precedes begin.
+                state = transition(state, dict(event, action="request"), now)
+                event = dict(event, action="grant")
             state = transition(state, event, now)
             require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
                     "Profile mismatch")
