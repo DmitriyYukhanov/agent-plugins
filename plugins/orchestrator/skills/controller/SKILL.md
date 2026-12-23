@@ -5,7 +5,7 @@ description: Dispatch approved roadmap issues, handle worker callbacks or run th
 
 # Controller
 
-Follow the [queue protocol](../../references/protocol.md).
+Follow the [queue protocol](../../references/protocol.md). Claim [incident alerts](../../references/protocol.md#incident-alerts) before notifying the owner.
 
 Read the current owner decision, roadmap, schedule and ledger. Enroll only on verified setup. Compare the approved milestone, exact issue list, order and holds with the tracker. On disagreement stop dispatch. Reconcile any active operation and worker first. During a pause accept evidence and safe handoffs only.
 

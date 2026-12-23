@@ -346,6 +346,31 @@ def profile(event, directory):
             "policy": local.get("policy", [])}
 
 
+def claim_alert(db, event, roles):
+    """Serialize alert decisions without advancing the work queue."""
+    actor = field(event, "actor")
+    require(actor in (roles["controller"], roles["supervisor"]), "Wrong alert role")
+    project, incident = field(event, "project"), field(event, "incident")
+    # A shared outage can surface first on a ticket or on the project schedule.
+    _, kind, anchor = incident.split(":", 2)
+    require(identifier(kind) and identifier(anchor), "Invalid incident")
+    key = project, f"{project}:{kind}:{anchor}" if kind == "missed-window" else incident
+    turn = field(event, "turn")
+    if actor == roles["supervisor"] and not any(identifier(event.get(k)) for k in ("omission", "risk")):
+        return {"notify": False}
+    db.execute("CREATE TABLE IF NOT EXISTS alerts(project TEXT, incident TEXT, turn TEXT, "
+               "PRIMARY KEY(project, incident))")
+    if "failed_turn" in event:
+        failed = field(event, "failed_turn")
+        require(turn != failed and identifier(event.get("omission")), "Verify failed turn")
+        change = db.execute("UPDATE alerts SET turn=? WHERE project=? AND incident=? AND turn=?",
+                            (turn, *key, failed))
+    else:
+        change = db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?)", (*key, turn))
+    owner = db.execute("SELECT turn FROM alerts WHERE project=? AND incident=?", key).fetchone()
+    return {"notify": change.rowcount == 1, "turn": owner[0] if owner else None}
+
+
 def run(event, path):
     action = field(event, "action")
     if action == "profile":
@@ -374,6 +399,10 @@ def run(event, path):
             require(type(event.get("generation")) is int and
                     event["generation"] == state.get("generation", 0), "Read status again")
             require(not state or state.get("schema") == state_schema(state), "Unsupported state version")
+            if action == "alert":
+                require(state and state["roles"] == configured["roles"] and
+                        state["source"] == configured["source"], "Profile mismatch")
+                return claim_alert(db, event, state["roles"])
             if action == "enroll":
                 source = configured["source"].casefold()
                 for (data,) in db.execute("SELECT data FROM projects"):

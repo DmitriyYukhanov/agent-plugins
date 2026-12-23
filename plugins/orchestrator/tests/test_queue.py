@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
@@ -24,7 +25,7 @@ class QueueTests(unittest.TestCase):
                     schedules={})
         (folder / "board.json").write_text(json.dumps(spec))
 
-    def send(self, action, *, reject=False, **fields):
+    def send(self, action, *, reject=False, host="control", **fields):
         data = {"action": action, "actor": "control", "project": "board",
                 "generation": self.generation}
         if action in ("request", "withdraw", "grant"):
@@ -34,7 +35,7 @@ class QueueTests(unittest.TestCase):
         data.update(fields)
         process = subprocess.run([sys.executable, "-B", str(CLI), "--db", str(self.db)],
                                  input=json.dumps(data), text=True, capture_output=True,
-                                 env=dict(os.environ, CODEX_THREAD_ID="control"))
+                                 env=dict(os.environ, CODEX_THREAD_ID=host))
         if reject:
             self.assertEqual(process.returncode, 1)
             self.assertIn("Queue refused", process.stderr)
@@ -42,10 +43,58 @@ class QueueTests(unittest.TestCase):
             return
         self.assertEqual(process.returncode, 0, process.stderr)
         state = json.loads(process.stdout)["result"]
-        if action not in ("profile", "settings", "status", "acceptance"):
+        if action not in ("profile", "settings", "status", "acceptance", "alert"):
             self.generation += 1
             self.assertEqual(state["generation"], self.generation)
         return state
+
+    def alert(self, actor, turn, incident="680:missed-window:2026-12-23T15:40Z", **fields):
+        return self.send("alert", host=actor, actor=actor, turn=turn, incident=incident, **fields)
+
+    def test_alert_both_completion_orders(self):
+        initial = self.enroll()
+        for order in (("watch", "control"), ("control", "watch")):
+            incident = "680:missed-window:" + order[0]
+            decisions = [self.alert(role, role + "-turn", incident)["notify"] for role in order]
+            self.assertEqual(decisions, [role == "control" for role in order])
+        self.assertEqual(self.send("status")["board"], initial)
+
+    def test_alert_shared_outage_ignores_reporting_scope(self):
+        self.enroll()
+        self.assertTrue(self.alert("control", "c1")["notify"])
+        self.assertFalse(self.alert("watch", "s1", "board:missed-window:2026-12-23T15:40Z",
+                                    omission="missed-c1")["notify"])
+
+        for ticket in ("680", "681"):
+            self.assertTrue(self.alert("control", "c2", ticket + ":ticket-window:2026-12-23T15:40Z")["notify"])
+
+    def test_alert_concurrent_claims(self):
+        self.enroll()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            controller = pool.submit(self.alert, "control", "c2")
+            supervisor = pool.submit(self.alert, "watch", "s1", omission="missed-c1")
+            results = [controller.result(), supervisor.result()]
+        self.assertEqual(sum(r["notify"] for r in results), 1)
+        self.assertEqual(results[0]["turn"], results[1]["turn"])
+
+    def test_alert_failure_and_recovery(self):
+        self.enroll()
+        self.assertTrue(self.alert("control", "c1")["notify"])
+        self.assertFalse(self.alert("watch", "s1", omission="failed-c1")["notify"])
+        self.assertFalse(self.alert("watch", "s2", omission="failed-c1", failed_turn="old")["notify"])
+        self.assertTrue(self.alert("watch", "s3", omission="failed-c1", failed_turn="c1")["notify"])
+        self.assertFalse(self.alert("control", "c2")["notify"])
+        self.assertFalse(self.alert("watch", "s4", omission="failed-c1", failed_turn="c1")["notify"])
+
+    def test_alert_omission_and_new_risk(self):
+        self.enroll()
+        self.alert("plan", "p1", reject=True)
+        self.assertTrue(self.alert("watch", "s1", omission="missed-c1")["notify"])
+        self.assertFalse(self.alert("control", "c2")["notify"])
+        self.assertTrue(self.alert("control", "c2", "680:missed-window:2026-12-24T15:40Z")["notify"])
+        risk = "680:loss:artifact-42"
+        self.assertTrue(self.alert("watch", "s2", risk, risk="artifact-42")["notify"])
+        self.assertFalse(self.alert("control", "c3", risk)["notify"])
 
     def enroll(self):
         return self.send("enroll", controller="control", planner="plan",
