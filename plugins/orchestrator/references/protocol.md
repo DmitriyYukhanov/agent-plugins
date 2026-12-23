@@ -1,6 +1,6 @@
 # Operating a project queue
 
-Resolve resources from the installed plugin root, two levels above each skill directory. Use the [Codex Desktop adapter](../adapters/codex.md) or equivalent capabilities on another host. Use the same host and private database for all sessions in a project. The controller is the only writer. The local ledger coordinates cooperative sessions. It cannot authenticate callers, enforce production access or override the project's locks.
+Resolve resources from the installed plugin root, two levels above each skill directory. Use the [Codex Desktop adapter](../adapters/codex.md) or equivalent capabilities on another host. Use the same host and private database for all sessions in a project. Only the controller changes the work queue. Both monitoring roles can claim incident alerts. The local ledger coordinates cooperative sessions. It cannot authenticate callers, enforce production access or override the project's locks.
 
 ## Read and write
 
@@ -8,8 +8,22 @@ Run Python 3.10+ with the absolute path to `scripts/queue.py`. Send one JSON obj
 
 - Read with `{"action":"status"}` or include a project key. Check live sessions, issues and external operations before acting on a snapshot. Missing state for a known deployment requires reconciliation.
 - Resolve defaults with `{"action":"settings","layers":[]}`. Supply overrides in order from private global settings, project configuration and task decisions. Omit missing layers. The included model map targets the Codex adapter. Other hosts supply their own mapping.
-- For each mutation include action, project (stable local profile key), actor (actual controller session ID) and generation from the latest read. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
+- For each queue mutation include action, project (stable local profile key), actor (actual controller session ID) and generation from the latest read. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
 - Verify plugin version at each handoff. Finish an operation under the rules it started with. On a major or schema change, stop new dispatch until the owner approves migration. A marketplace refresh alone does not establish which version a session loaded.
+
+## Incident alerts
+
+The controller reports incidents. While it handles an incident the supervisor stays silent. The supervisor may step in for a confirmed omission or a distinct risk requiring a different decision. Check both sessions for an earlier alert, including alerts before this version.
+
+Immediately before an owner alert, run the following command with the current generation and your own actor and unique host turn ID. It records a decision separately from the work queue.
+
+```json
+{"action":"alert","project":"app","generation":12,"actor":"session-a","turn":"turn-7","incident":"app:missed-window:2026-12-23T15:40Z"}
+```
+
+Use `scope:risk-code:event-id`. Scope is the ticket number for a ticket-specific risk and the project key for a shared outage. For a shared schedule outage use `missed-window` and the first missed scheduled time in UTC minutes across the project. The command normalizes this code to project scope even if a ticket surfaced it. For independent ticket failures use `ticket-window` with the ticket number and its own scheduled time. Never key by detection time, role or message text. Reuse the original key until recovery. The supervisor supplies an `omission` evidence reference or a `risk` reference for a separate actionable risk.
+
+Choose NOTIFY only on `notify:true`. A claim is not delivery proof. On a refusal refresh stale state. On an uncertain result or existing claim check the recorded turn and destination. Stay silent while active or uncertain. Only after confirming the recorded turn ended without notifying, retry with its exact `failed_turn` and an `omission` evidence reference in a new turn. Never use this for product announcements or worker messages.
 
 ## Local profile
 

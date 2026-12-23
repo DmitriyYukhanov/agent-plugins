@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.0] - 2026-12-24
+
+### Fixed
+- Prevent the controller and supervisor from alerting the owner twice about the same incident.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

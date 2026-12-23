@@ -8,4 +8,6 @@ Look for a prior assignment before create_thread. Set projectId, environment, ta
 
 Call automation_update for one heartbeat per existing role chat. Reuse the matching ID. Keep the prompt short, for example "Run orchestrator:controller for the enrolled project. Check the current decision and pending handoff." Substitute supervisor for its heartbeat. Never embed an issue list or copy the rules into the schedule. Verify target, enabled state, interval and next run in the owner's timezone. Check the first scheduled result separately from manual tests.
 
+For incident alerts, read the current turn ID from your own thread with read_thread. Check the final heartbeat decision in both threads before taking over. A NOTIFY decision does not confirm push delivery.
+
 Use read_thread to verify incoming signals and the result of a handoff. Send a scoped instruction once with send_message_to_thread. Check the destination after timeouts. Preserve project checks and any required separate merge turn. When the worker finishes, use close-session if available and authorized, otherwise verify cleanup and archive with the host's archive action. Never delete chat history.
