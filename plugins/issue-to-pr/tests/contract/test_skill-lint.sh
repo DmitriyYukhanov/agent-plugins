@@ -310,3 +310,21 @@ test_headless_done_follows_verified_completion_and_allows_a_fresh_owner_queue() 
   assert_contains "$hl" 'Without `done`, completion is unproven' "missing worktree is not a completion receipt"
   assert_contains "$hl" 'ignoring the completed cycle' "a new queue must not resume its old merged PR"
 }
+
+test_diagnosis_and_state_checks_stay_in_the_workflow() {
+  local design build review
+  design=$(skill_step Design | tr '\n' ' ')
+  build=$(skill_step Build | tr '\n' ' ')
+  review=$(skill_step Review | tr '\n' ' ')
+  assert_contains "$design" 'separate symptoms from suspected causes'
+  assert_contains "$design" 'disprove'
+  assert_contains "$design" 'unsafe or unavailable'
+  assert_contains "$design" 'operating cost'
+  assert_contains "$design" 'routine copy edits'
+  assert_contains "$build" 'two attempts'
+  assert_contains "$build" 'no new evidence'
+  assert_contains "$build" 'required checks'
+  assert_contains "$build" 'real writer'
+  assert_contains "$build" 'closest safe check'
+  assert_contains "$review" 'untested assumption'
+}

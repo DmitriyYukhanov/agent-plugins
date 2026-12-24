@@ -108,6 +108,13 @@ Critique the design using `R/companions.md`; unresolved decisions go to the ledg
 Standard: a mini-design in the PR body. **`--grill` needs a design at
 any tier**, trivial included: there is nothing to grill otherwise.
 
+For defects, separate symptoms from suspected causes before choosing a fix. Trace the affected
+path and try the smallest safe experiment that could disprove the leading explanation. If
+reproduction is unsafe or unavailable, state what remains uncertain and choose a safe next step.
+Choose the simplest option that meets the agreed outcome. Check what already exists and weigh
+the impact on callers, operating cost, verification and recovery in proportion to the risk.
+Skip the comparison for routine copy edits. Keep material decisions in the existing notes.
+
 **3. Checkpoint.** `R/judgment.md` says whether it is still owed: skip it once spent, wait rather
 than re-ask while a question is out, and treat a user decision surfacing after it as a hard stop
 rather than a second routine question. Otherwise, `--grill` starts or continues
@@ -122,6 +129,13 @@ one per line, in `<RUN_DIR>/planned-paths.txt`. Keep that list separate from the
 declaration; explain unexpected files instead of retrofitting the plan to silence a flag.
 UI/layout work is verified with `<visual_cmd>` or a browser test,
 never eyeballing.
+
+When changing how components exchange or recover state, feed the reader synthetic data produced
+by the real writer whenever feasible. Otherwise name the untested assumption and run the
+closest safe check. A hand-built record can hide fields the writer keeps on completion.
+
+During diagnosis, if two attempts on the same hypothesis yield no new evidence, reassess the
+hypothesis or method before retrying. Say what a changed input could reveal. Keep all required checks.
 
 **5. Gates.** Config commands are authoritative; each one the config left empty you work out **in
 the worktree**, the tree the gates run in, from its manifests and CI workflow — as a **literal**
@@ -161,6 +175,8 @@ plus the untracked files. Apply the cuts you agree with,
 re-run the gates, stop as soon as a pass finds nothing; the rest gets one line each in the report.
 Every deletion, the gate's own included, gets an **orphan sweep**: whatever the removed symbol left
 unreferenced goes too, unless config, a hook or a reader outside the repo still reaches it by name.
+For state changes, check whether the test used actual writer output and whether any substitute
+covers the suspected failure. Flag any remaining untested assumption in the review.
 Then **verify the result**, `standard`+ and **last**: build the change and drive it at its own
 surface, past the happy path. A FAIL is stop-and-fix and re-gate.
 

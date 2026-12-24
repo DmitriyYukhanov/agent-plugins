@@ -68,6 +68,10 @@ configured `auto_merge_limits` require owner review.
   moment on `grilling` instead, which works the design in rounds of numbered decisions until
   nothing is left silently assumed. Other choices are autonomous; only material decisions
   need a note and a relevant review summary.
+- **Diagnosis.** For a bug, the agent traces the failing path and tries to disprove its
+  explanation. After two attempts without new evidence, it reconsiders the cause or the test.
+  For example, a completion handler may keep a deadline that a fixture clears. Running the
+  reader on the handler's output exposes the difference. Routine copy edits skip this analysis.
 - **Gates.** Design hardening (cross-review or a multi-agent fallback), tests green
   (typecheck + tests, plus visual checks for UI work), and a code-review loop that runs
   until clean within the tier's pass cap. Review depth escalates when a pass confirms two or
