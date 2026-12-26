@@ -8,8 +8,14 @@ Run Python 3.10+ with the absolute path to `scripts/queue.py`. Send one JSON obj
 
 - Read with `{"action":"status"}` or include a project key. Check live sessions, issues and external operations before acting on a snapshot. Missing state for a known deployment requires reconciliation.
 - Resolve defaults with `{"action":"settings","layers":[]}`. Supply overrides in order from private global settings, project configuration and task decisions. Omit missing layers. The included model map targets the Codex adapter. Other hosts supply their own mapping.
-- For each queue mutation include action, project (stable local profile key), actor (actual controller session ID) and generation from the latest read. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
+- For each queue mutation include action, project (stable local profile key), actor (actual controller session ID) and generation from the latest verified read or successful write. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
 - Verify plugin version at each handoff. Finish an operation under the rules it started with. On a major or schema change, stop new dispatch until the owner approves migration. A marketplace refresh alone does not establish which version a session loaded.
+
+## Quick checks
+
+Controller and supervisor first compare available evidence with the last verified checkpoint. Check recent replies, queue generation, owner decisions, deadlines, session state, relevant PR and CI changes, and timer health as applicable. For mutable sources compare modification time, current version or the decision itself. IDs and creation times alone miss edits, even at the same queue generation. Generation alone cannot rule out a late signal. Use existing evidence and checkpoints. If nothing changed and no action or deadline is due, finish silently without reading whole chats or histories, rerunning tests or sending messages. Inspect changed or uncertain evidence before acting.
+
+On a full agreed pause, stop both timers only when no operations, deadlines, expected machine results or uncertain effects remain. Preserve the owner decision and recovery route, and respect the verified profile's restrictions. Keep safeguards active while work remains.
 
 ## Incident alerts
 
@@ -21,7 +27,7 @@ Immediately before an owner alert, run the following command with the current ge
 {"action":"alert","project":"app","generation":12,"actor":"session-a","turn":"turn-7","incident":"app:missed-window:2026-12-23T15:40Z"}
 ```
 
-Use `scope:risk-code:event-id`. Scope is the ticket number for a ticket-specific risk and the project key for a shared outage. For a shared schedule outage use `missed-window` and the first missed scheduled time in UTC minutes across the project. The command normalizes this code to project scope even if a ticket surfaced it. For independent ticket failures use `ticket-window` with the ticket number and its own scheduled time. Never key by detection time, role or message text. Reuse the original key until recovery. The supervisor supplies an `omission` evidence reference or a `risk` reference for a separate actionable risk.
+Use `scope:risk-code:event-id`. Scope is the ticket number for a ticket-specific risk and the project key for a shared outage. For a shared schedule outage use `missed-window` and the first missed scheduled time in UTC minutes across the project. The command normalizes this code to project scope even if a ticket surfaced it. For a local monitor, both roles use `project:monitor:source:episode`, replacing project, source and episode with the verified profile key, monitor source and episode number. Independent sources keep separate keys even when episode numbers match. For independent ticket failures use `ticket-window` with the ticket number and its own scheduled time. Never key by detection time, role or message text. Reuse the original key until recovery. The supervisor supplies an `omission` evidence reference or a `risk` reference for a separate actionable risk.
 
 Choose NOTIFY only on `notify:true`. A claim is not delivery proof. On a refusal refresh stale state. On an uncertain result or existing claim check the recorded turn and destination. Stay silent while active or uncertain. Only after confirming the recorded turn ended without notifying, retry with its exact `failed_turn` and an `omission` evidence reference in a new turn. Never use this for product announcements or worker messages.
 
@@ -66,9 +72,11 @@ At `settle` supply the release object for that exact revision. Check only the ne
 
 ## Recurring problems
 
-Look for the same failed handoff, duplicate wake, repeated approval request or redundant queue read in two distinct operations. A redundant read repeats a successful result at the same generation with no intervening wait, error, lock check or required verification. Exclude retries after changed inputs and legitimate owner waits. Count one incident per operation.
+Look for the same failed handoff, duplicate wake, repeated approval request or redundant queue read in two distinct operations. A redundant read repeats a successful result at the same generation with no intervening wait, error, lock check or required verification. Also check existing reports for corrective releases with the same cause, repeated requests or full runs without new inputs, polling other workers' PIDs, disproved blockers and unplanned scope expansion. Exclude required checks on new SHAs, changed inputs, real deadlines, legitimate owner waits and approved scope changes. A single corrective release proves no pattern. Count one incident per operation.
 
 Use the owner's private `control.json` beside the database if configured. For example, `{"host":"local","center":"session-id"}` identifies the owner's approved destination. Verify the host and session against the owner's setup before sending. For a new pattern the supervisor checks the destination history and sends one internal observation per project and symptom with two turn references. Skip known open findings. If the destination, history or authorization is uncertain, keep the observation in the supervisor report. Never forward raw logs or credentials.
+
+Group related protected actions in one request only while the target, approval and grant boundary remain unchanged. With a healthy controller, wait for the explicit slot handoff and track your own deadline. Avoid polling other workers' PIDs or chats. Stop exchanges that add no new evidence.
 
 On a portfolio review the center also compares individual observations from recent supervisor reports. One occurrence in each of two projects counts if the cause matches. Verify both operations, group by cause and report impact, a proposed fix and a regression check. Separate cached input, uncached input and output where measured. Record the finding in the existing maintenance task when authorized. Suppress repeats until a verified fix regresses. Never change a queue, wake a worker or deploy in response to an observation.
 

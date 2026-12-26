@@ -68,6 +68,15 @@ class QueueTests(unittest.TestCase):
         for ticket in ("680", "681"):
             self.assertTrue(self.alert("control", "c2", ticket + ":ticket-window:2026-12-23T15:40Z")["notify"])
 
+    def test_alert_monitor_sources_are_independent(self):
+        self.enroll()
+        first = "board:monitor:source-a:1"
+        second = "board:monitor:source-b:1"
+        self.assertTrue(self.alert("control", "c1", first)["notify"])
+        self.assertFalse(self.alert("watch", "s1", first, omission="checked-c1")["notify"])
+        self.assertTrue(self.alert("watch", "s2", second, risk="source-b")["notify"])
+        self.assertFalse(self.alert("control", "c2", second)["notify"])
+
     def test_alert_concurrent_claims(self):
         self.enroll()
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -493,8 +502,19 @@ class QueueTests(unittest.TestCase):
 
     def test_settings(self):
         defaults = self.send("settings")
-        self.assertEqual(defaults["models"]["development"][1], "medium")
-        self.assertEqual(defaults["models"]["complex"][1], "high")
+        self.assertEqual(defaults["models"], {
+            "controller": ["gpt-6.3-astra", "low"],
+            "supervisor": ["gpt-6.3-astra", "low"],
+            "control": ["gpt-6.3-astra", "low"],
+            "diagnosis": ["gpt-6.3-astra", "low"],
+            "development": ["gpt-6.2-sol", "medium"],
+            "complex": ["gpt-6.3-astra", "high"],
+            "mechanical": ["gpt-6.2-sol", "low"],
+        })
+        override = ["custom-model", "high"]
+        self.assertEqual(self.send("settings", layers=[{"models": {"development": override}}])
+                         ["models"]["development"], override)
+        self.send("settings", layers=[{"models": {"development": ["", "low"]}}], reject=True)
         self.assertEqual(defaults["supervisor_hours"], 6)
         profile = self.send("settings", layers=[{"merge": "automatic"},
                                                 {"controller_hours": 2}])

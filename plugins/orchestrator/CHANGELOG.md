@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- Offer an opt-in incident workflow.
+
+### Changed
+- Choose models by task complexity and constraints.
+- Pause both timers on a full agreed pause and resume through the owner.
+- Reduce repeated checks and group related protected actions.
+
 ## [1.3.0] - 2026-12-24
 
 ### Fixed

@@ -13,10 +13,10 @@
   ],
   "diagnosis": [
     "gpt-6.3-astra",
-    "medium"
+    "low"
   ],
   "development": [
-    "gpt-6.3-astra",
+    "gpt-6.2-sol",
     "medium"
   ],
   "complex": [
@@ -25,6 +25,6 @@
   ],
   "mechanical": [
     "gpt-6.2-sol",
-    "medium"
+    "low"
   ]
 }
