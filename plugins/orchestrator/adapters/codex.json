@@ -1,4 +1,12 @@
 {
+  "planner": [
+    "gpt-6.3-astra",
+    "medium"
+  ],
+  "architecture_advisor": [
+    "gpt-6.3-astra",
+    "high"
+  ],
   "controller": [
     "gpt-6.3-astra",
     "low"

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.0] - 2026-12-26
+
+### Changed
+- Default Codex planners to Astra 6.3 Medium.
+- Ask one read-only advisor when a plan depends on an architecture decision.
+
 ## [1.4.0] - 2026-12-26
 
 ### Added
