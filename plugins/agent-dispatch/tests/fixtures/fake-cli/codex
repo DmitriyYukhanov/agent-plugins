@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# The fake CLI under the codex name.
-FAKE_CLI_NAME=codex exec "$(dirname "$0")/claude" "$@"

@@ -16,7 +16,6 @@ Hooks require separate treatment. Claude documents `hooks/hooks.json` as the def
 
 | Plugin | Claude Code source contract | Codex source contract | Required checks and limits |
 | --- | --- | --- | --- |
-| `agent-dispatch` | CLI launcher and install discovery for Claude | Separate CLI launcher and install discovery for Codex | Requires Bash, Git, `gh`, an authenticated selected CLI, scheduler configuration, and `issue-to-pr`. Fake-CLI contract tests cover dispatch logic, not real permission inheritance or scheduled delivery. |
 | `claude-md-slim` | Edit `CLAUDE.md` and path-scoped `.claude/rules` | Can edit the same Claude files with ordinary filesystem tools | Intentionally targets Claude's instruction format. It does not slim `AGENTS.md` or prove Codex loads `.claude/rules`. Audit and extraction scripts can check content preservation. See [Claude memory](https://code.claude.com/docs/en/memory). |
 | `codex-collaboration` | Claude leads and dispatches to an authenticated Codex integration or CLI | A Codex-only session does not satisfy the two-model workflow | Retain as an explicit integration. Companion availability, current model resolution, authentication, cancellation, and independent review require live checks. Do not substitute a same-model review and claim cross-model agreement. |
 | `humanizer` | Read the selected language rules and edit prose | The same rules are accessible through native file tools | Host tool names or tool restrictions do not establish a shared permission policy. Test EN, RU, short, mixed-language, and embedded-mode prompts on both hosts. The advisory scanner cannot prove prose quality. |
@@ -40,7 +39,7 @@ Hooks require separate treatment. Claude documents `hooks/hooks.json` as the def
 
 For each shared workflow, invoke a realistic prompt on each host against the same packaged version. Record host version, skill activation, required resources, observable output, and checks run. Include a rerun and an ambiguous or negative prompt. For workflows with external effects, use a controlled destination and verify interruption and retry behavior before claiming delivery or cleanup.
 
-For host adapters, test the actual integration: two authenticated models for `codex-collaboration`, real scheduled CLI launches for `agent-dispatch`, and a downloaded voice note for `tg-voice`. A missing optional adapter should leave its coverage marked `NOT CHECKED` while unrelated work continues. Required capabilities still block the workflow that needs them.
+For host adapters, test the actual integration: two authenticated models for `codex-collaboration` and a downloaded voice note for `tg-voice`. A missing optional adapter should leave its coverage marked `NOT CHECKED` while unrelated work continues. Required capabilities still block the workflow that needs them.
 
 This audit did not start paid model sessions, modify account authentication, install dependencies, register schedulers, send Telegram messages, or launch Unity. Those operations need their own execution evidence and task authorization.
 
