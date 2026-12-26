@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.6.0] - 2026-12-27
+
+### Changed
+- Name planner, controller and supervisor chats by role in the owner's language during setup, including reused chats.
+
 ## [1.5.0] - 2026-12-26
 
 ### Changed
