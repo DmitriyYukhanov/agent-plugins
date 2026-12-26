@@ -171,9 +171,15 @@ class QueueTests(unittest.TestCase):
         (self.db.parent / "settings.json").write_text('{"controller_hours":2}')
         spec = dict(project="app", source="org/repo#1", schema=1, plugin_major=1,
                     roles=dict(controller="control", supervisor="watch", planner="plan"),
-                    schedules={}, settings={"controller_hours": 3})
+                    schedules={}, settings={"controller_hours": 3, "models": {
+                        "complex": ["gpt-6.3-astra", "medium"],
+                    }})
         (folder / "app.json").write_text(json.dumps(spec))
-        self.assertEqual(self.send("profile", project="app")["settings"]["controller_hours"], 3)
+        config = self.send("profile", project="app")["settings"]
+        self.assertEqual(config["controller_hours"], 3)
+        self.assertEqual(config["models"]["complex"], ["gpt-6.3-astra", "medium"])
+        self.assertEqual(config["models"]["planner"], ["gpt-6.3-astra", "medium"])
+        self.assertEqual(config["models"]["architecture_advisor"], ["gpt-6.3-astra", "high"])
         self.assertEqual(self.send("profile", project="app", task={"controller_hours": 5})
                          ["settings"]["controller_hours"], 5)
         self.send("profile", project="../app", reject=True)
@@ -503,6 +509,8 @@ class QueueTests(unittest.TestCase):
     def test_settings(self):
         defaults = self.send("settings")
         self.assertEqual(defaults["models"], {
+            "planner": ["gpt-6.3-astra", "medium"],
+            "architecture_advisor": ["gpt-6.3-astra", "high"],
             "controller": ["gpt-6.3-astra", "low"],
             "supervisor": ["gpt-6.3-astra", "low"],
             "control": ["gpt-6.3-astra", "low"],
@@ -514,6 +522,9 @@ class QueueTests(unittest.TestCase):
         override = ["custom-model", "high"]
         self.assertEqual(self.send("settings", layers=[{"models": {"development": override}}])
                          ["models"]["development"], override)
+        planner_override = {"models": {"planner": override}}
+        self.assertEqual(self.send("settings", layers=[planner_override])
+                         ["models"]["planner"], override)
         self.send("settings", layers=[{"models": {"development": ["", "low"]}}], reject=True)
         self.assertEqual(defaults["supervisor_hours"], 6)
         profile = self.send("settings", layers=[{"merge": "automatic"},
