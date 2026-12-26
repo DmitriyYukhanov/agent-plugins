@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.7.0] - 2026-12-27
+
+### Changed
+- Confirm worker handoffs at the controller and recover missed callbacks without duplicate grants.
+
 ## [1.6.0] - 2026-12-27
 
 ### Changed
