@@ -272,7 +272,7 @@ test_headless_state_lives_in_marked_comments_on_the_issue() {
   hl=$(cat "$(references_dir)/headless.md") || fail "R/headless.md missing"
   [ -n "$hl" ] || fail "R/headless.md came back empty; this check would be vacuous"
   assert_contains "$hl" '<!-- issue-to-pr state=waiting step=3 tier=standard pr=12 head=<sha> issue-read=<id> pr-read=<id> -->' \
-    "the state marker's exact grammar is what agent-dispatch parses"
+    "the state marker's exact grammar stays compatible with existing headless records"
   assert_contains "$hl" 'ends with one marker line' "every posted comment must say its marker is the last line"
   assert_contains "$hl" 'a missing cursor counts as 0' "an absent issue-read/pr-read cursor must be pinned to 0"
   assert_contains "$hl" '--add-label agent:running --remove-label agent,agent:waiting,agent:review,agent:failed' \

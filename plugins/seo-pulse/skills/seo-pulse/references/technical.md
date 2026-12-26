@@ -38,7 +38,7 @@ For generated documentation, reuse the product's generated-output validation to 
 
 Exit 0 means every configured check passed, 1 means a confirmed failure (including configured metadata warnings), and 2 means incomplete collection or invalid config. Config/file errors still emit a valid error report so workflow artifacts are readable. A mixed failed/incomplete report retains both counts and `complete: false`. TLS, timeout, oversized or unreadable responses cannot establish missing metadata or recovery. Status-only excluded routes and derived link probes do not read/decode bodies. Sitemap assertions remain independent of page collection; DTDs and sitemap indexes are unsupported/unknown. No historical runs or measurement baselines are written.
 
-The command makes no GitHub mutations, indexing requests or repairs. It is independent of agent-dispatch incident admission and does not emit that intake's evidence format.
+The command makes no GitHub mutations, indexing requests or repairs.
 
 ## Optional workflow
 
