@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [9.14.1] - 2026-12-26
 
 ### Removed
-- Retire the separate agent-dispatch plugin and its marketplace listing.
+- Retire the separate agent-dispatch plugin and its marketplace listing. If you still use it, disable its scheduler and check any runs in progress.
 
 ## [9.14.0] - 2026-12-24
 

@@ -1,6 +1,6 @@
 # Plugin compatibility audit
 
-Audit date: 2026-10-12. This covers the repository's 14 original plugins: 12 retained and two removed. It separates reusable instructions from host integrations. Every retained plugin's live workflow in Claude Code and Codex is **NOT CHECKED** in this audit. Reading a skill, validating a manifest, or passing a script test does not prove that a host activates and follows it.
+Audit date: 2026-10-12. This audit covers the repository's 14 original plugins. The tables reflect the current status of those plugins: 11 retained and three removed. It separates reusable instructions from host integrations. Every retained plugin's live workflow in Claude Code and Codex is **NOT CHECKED** in this audit. Reading a skill, validating a manifest, or passing a script test does not prove that a host activates and follows it.
 
 ## What the host documentation establishes
 
@@ -32,6 +32,7 @@ Hooks require separate treatment. Claude documents `hooks/hooks.json` as the def
 
 | Plugin | Reason for removal | Existing feature |
 | --- | --- | --- |
+| `agent-dispatch` | Retired on 2026-12-26. | Use Orchestrator for approved queues or issue-to-pr for individual issues. |
 | `agent-teams` | The plugin copied native feature documentation and carried stale defaults, controls, and cleanup instructions. Maintain the feature through its official guide rather than a second setup recipe. | Claude still has experimental agent teams; removal of this plugin does not remove that feature. See [agent teams](https://code.claude.com/docs/en/agent-teams). |
 | `lsp-setup` | The plugin repeated a Claude-specific marketplace and settings recipe, including a fixed registry of servers. It supplies no general Codex code-intelligence workflow. | Claude documents code-intelligence plugin configuration and installation directly. See [plugin installation](https://code.claude.com/docs/en/discover-plugins) and [LSP manifest reference](https://code.claude.com/docs/en/plugins-reference#lspservers). |
 
