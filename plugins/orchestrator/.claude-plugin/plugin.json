@@ -1,6 +1,6 @@
 {
   "name": "orchestrator",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Coordinate issue queues, recover interrupted worker sessions and verify releases through the project's existing tools.",
   "author": {
     "name": "Dmitry Yuhanov"

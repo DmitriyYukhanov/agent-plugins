@@ -8,6 +8,8 @@ For a read-only architecture advisor, use the resolved `architecture_advisor` ro
 
 Look for a prior assignment before create_thread. Set projectId, environment, task title, model and thinking. Pass the claim, exact scope and acceptance goal. Give coding tasks one isolated worktree. Read back the project, ID, effective model, effort and goal where exposed. Check effective permissions against the intended profile and stop dispatch on mismatch. Never override a host approval. Use the host's supported goal capability when available. Keep the outcome in the assignment too.
 
+During setup, pass the role title as the create_thread title for a new role chat. For an existing role chat, read its current title and call set_thread_title with its verified threadId only if the title differs. Confirm the title with read_thread after creation or a rename.
+
 Call automation_update for one heartbeat per existing role chat. Reuse the matching ID. Keep the prompt short, for example "Run orchestrator:controller for the enrolled project. Check the current decision and pending handoff." Substitute supervisor for its heartbeat. Never embed an issue list or copy the rules into the schedule. Verify target, enabled state, interval and next run in the owner's timezone. Check the first scheduled result separately from manual tests.
 
 For incidents, reuse native delivery to authorized recipients. Wake a session only after verifying the signal and destination, then read back the result. A queue resume alone does not confirm a wake. Do not add a timer or open console windows. For alerts, read your turn ID with read_thread and check the final heartbeat decision in both threads before taking over. A NOTIFY decision does not confirm push delivery.
