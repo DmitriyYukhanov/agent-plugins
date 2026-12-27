@@ -528,6 +528,21 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(state["decision_at"], 200)
         self.assertEqual(state["roles"]["controller"], "successor")
 
+    def test_brief_status_retains_completed_worker_identity_with_no_active_work(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        done = self.send("done", **owner, evidence="accepted")
+        brief = self.send("status", brief=True)["board"]
+
+        self.assertIsNone(brief["slot"])
+        self.assertEqual(brief["workers"], {owner["issue"]: {
+            "worker": owner["worker"], "claim": owner["claim"], "phase": "done",
+        }})
+        self.assertEqual(brief["generation"], done["generation"])
+        self.assertEqual(self.send("status", brief=True)["board"], brief)
+        self.assertEqual(self.send("status")["board"], done)
+
     def test_brief_write_with_incomplete_completed_worker(self):
         state = self.enroll()
         worker = {"phase": "done", "claim": "old-claim"}
