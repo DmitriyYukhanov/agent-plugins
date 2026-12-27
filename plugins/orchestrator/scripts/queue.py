@@ -423,9 +423,21 @@ def run(event, path):
         db.close()
 
 
+def brief_state(state):
+    workers = {}
+    for issue, worker in state["workers"].items():
+        if worker.get("phase") == "done":
+            workers[issue] = {key: worker[key] for key in ("worker", "claim", "phase") if key in worker}
+        else:
+            workers[issue] = {key: value for key, value in worker.items()
+                              if key != "previous_releases"}
+    return dict(state, workers=workers)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=Path.home() / ".orchestrator" / "state.sqlite")
+    parser.add_argument("--brief", action="store_true", help="omit completed task details and release history")
     args = parser.parse_args()
     try:
         request = json.load(sys.stdin)
@@ -433,7 +445,15 @@ if __name__ == "__main__":
             host_actor = os.getenv("CODEX_THREAD_ID")
             if host_actor:
                 require(host_actor == field(request, "actor"), "Wrong host session")
-        print(json.dumps({"version": VERSION, "result": run(request, args.db)}))
+        result = run(request, args.db)
+        response = {"version": VERSION, "result": result}
+        if args.brief:
+            action = request["action"]
+            if action == "status":
+                response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
+            elif action not in ("profile", "settings", "acceptance", "alert"):
+                response.update(brief=True, result=brief_state(result))
+        print(json.dumps(response))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:
         print(f"Queue refused the request: {error}", file=sys.stderr)
         sys.exit(1)

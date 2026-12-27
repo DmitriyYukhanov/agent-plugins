@@ -25,7 +25,7 @@ class QueueTests(unittest.TestCase):
                     schedules={})
         (folder / "board.json").write_text(json.dumps(spec))
 
-    def send(self, action, *, reject=False, host="control", **fields):
+    def send(self, action, *, brief=False, reject=False, host="control", **fields):
         data = {"action": action, "actor": "control", "project": "board",
                 "generation": self.generation}
         if action in ("request", "withdraw", "grant"):
@@ -33,7 +33,10 @@ class QueueTests(unittest.TestCase):
         if action in ("resume", "pause"):
             data["decision_at"] = self.generation + 1
         data.update(fields)
-        process = subprocess.run([sys.executable, "-B", str(CLI), "--db", str(self.db)],
+        command = [sys.executable, "-B", str(CLI), "--db", str(self.db)]
+        if brief:
+            command.append("--brief")
+        process = subprocess.run(command,
                                  input=json.dumps(data), text=True, capture_output=True,
                                  env=dict(os.environ, CODEX_THREAD_ID=host))
         if reject:
@@ -42,7 +45,10 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(process.stdout, "")
             return
         self.assertEqual(process.returncode, 0, process.stderr)
-        state = json.loads(process.stdout)["result"]
+        response = json.loads(process.stdout)
+        self.assertEqual(response.get("brief"), True if brief and action not in (
+            "profile", "settings", "acceptance", "alert") else None)
+        state = response["result"]
         if action not in ("profile", "settings", "status", "acceptance", "alert"):
             self.generation += 1
             self.assertEqual(state["generation"], self.generation)
@@ -303,6 +309,7 @@ class QueueTests(unittest.TestCase):
                       receipts=[dict(destination="feed", revision="b", result="UNKNOWN")])
         state = self.send("settle", **held, evidence="timeout", release=second)
         self.assertTrue(state["slot"]["in_flight"])
+        self.assertEqual(self.send("status", brief=True)["board"], state)
         self.assertEqual(state["workers"][owner["issue"]]["release"], first)
         self.send("yield", **held, evidence="pending", reject=True)
         self.send("settle", **held, evidence="wrong", no_effect_proof="old", reject=True)
@@ -317,7 +324,30 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(worker["release"], second)
         self.send("request", **dict(correction, request=3, corrects="b", revision="a"), reject=True)
         self.send("done", **owner, request=2, evidence="old", release=first, reject=True)
-        self.send("done", **owner, request=2, evidence="accepted", release=second)
+        full = self.send("status")
+        brief = self.send("status", brief=True)
+        compact_worker = dict(worker)
+        del compact_worker["previous_releases"]
+        self.assertEqual(brief, {"board": dict(full["board"], workers={
+            owner["issue"]: compact_worker,
+        })})
+        self.assertEqual(self.send("status"), full)
+        self.send("done", **owner, request=2, evidence="wrong", release=first, brief=True, reject=True)
+        self.assertEqual(self.send("status"), full)
+        done = self.send("done", **owner, request=2, evidence="accepted", release=second, brief=True)
+        full = self.send("status", project="board")
+        completed = full["board"]["workers"][owner["issue"]]
+        self.assertEqual(completed["previous_releases"], [first])
+        self.assertEqual(completed["release"], second)
+        self.assertEqual(done, dict(full["board"], workers={
+            owner["issue"]: {key: completed[key] for key in ("worker", "claim", "phase")},
+        }))
+        self.assertEqual(self.send("status", brief=True)["board"], done)
+        active = self.send("claim", issue="org/repo#22", release_required=False, brief=True)
+        self.assertEqual(active["workers"][owner["issue"]], done["workers"][owner["issue"]])
+        self.assertEqual(active["workers"]["org/repo#22"],
+                         self.send("status")["board"]["workers"]["org/repo#22"])
+        self.assertEqual(self.send("profile", brief=True), self.send("profile"))
 
     def test_correction_requires_full_revision_for_git_history(self):
         self.enroll()
@@ -497,6 +527,18 @@ class QueueTests(unittest.TestCase):
         self.assertTrue(state["paused"])
         self.assertEqual(state["decision_at"], 200)
         self.assertEqual(state["roles"]["controller"], "successor")
+
+    def test_brief_write_with_incomplete_completed_worker(self):
+        state = self.enroll()
+        worker = {"phase": "done", "claim": "old-claim"}
+        state["workers"]["org/repo#20"] = worker
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE projects SET data=? WHERE name=?", (json.dumps(state), "board"))
+
+        resumed = self.send("resume", decision="go", brief=True)
+        self.assertFalse(resumed["paused"])
+        self.assertEqual(resumed["workers"]["org/repo#20"], worker)
+        self.assertEqual(self.send("status")["board"], resumed)
 
     def test_old_schema_is_read_only(self):
         self.enroll()
