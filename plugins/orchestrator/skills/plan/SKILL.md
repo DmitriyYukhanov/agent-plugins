@@ -5,7 +5,7 @@ description: Plan milestones, backlog and parallel work. In a planner session, a
 
 # Plan
 
-Never access worker chats or monitor execution. Follow the [planner scope](../../references/protocol.md#planner-scope). Answer operational questions from the tracker, roadmap, PRs, dependencies, received reports and, when needed and authorized, a read-only queue snapshot. Explain what work can run independently. Direct questions that need current operational evidence to the controller.
+Follow [owner decisions](../../references/protocol.md#owner-decisions) when asking the owner. Never access worker chats or monitor execution. Follow the [planner scope](../../references/protocol.md#planner-scope). Answer operational questions from the tracker, roadmap, PRs, dependencies, received reports and, when needed and authorized, a read-only queue snapshot. Explain what work can run independently. Direct questions that need current operational evidence to the controller.
 
 Read the roadmap, board schema, linked repositories and all pages of open issues, draft cards and active PRs. Compare against shipped behavior before suggesting a duplicate, a split or an obsolete task. Group work by independently verifiable outcome. Propose priorities, order, dependencies, acceptance criteria and release boundaries. Use the existing priority scale or propose P0 to P3.
 

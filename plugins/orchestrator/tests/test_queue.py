@@ -83,6 +83,82 @@ class QueueTests(unittest.TestCase):
                 })
         self.assertEqual(self.db.read_bytes(), original_db)
 
+    def test_check_signals_follow_queue_state_without_writing(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        scope = dict(operation="verify", target="lab")
+        self.send("request", **owner, kind="check", **scope)
+        before = self.db.read_bytes()
+        for role in ("controller", "supervisor"):
+            self.assertEqual(self.send("check", role=role)["signals"], ["waiting_with_free_slot"])
+        self.assertEqual(self.db.read_bytes(), before)
+        self.send("pause", decision="hold")
+        self.assertNotIn("signals", self.send("check", role="supervisor"))
+        self.send("resume", decision="go")
+        slot = self.send("grant", **owner)["slot"]
+        self.assertNotIn("signals", self.send("check", role="controller"))
+        state = self.send("begin", **owner, grant=slot["grant"], **scope)
+        self.assertNotIn("signals", self.send("check", role="controller"))
+        state["slot"]["expires"] = 1
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE projects SET data=? WHERE name='board'", (json.dumps(state),))
+        before = self.db.read_bytes()
+        self.assertEqual(self.send("check", role="supervisor")["signals"],
+                         ["expired_in_flight"])
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_check_report_facts_use_only_distinct_eligible_operations(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        first = dict(id="first", paused=False, kind="test", revision="sha-a",
+                     inputs="all-inputs-key", justified=True)
+        second = dict(first, id="second", justified=False, eligible_since_ms=25,
+                      done_at_ms=10, started_at_ms=45,
+                      manual_interventions=0, accepted=True, model="effective-model",
+                      tokens={"cached_input": 0, "uncached_input": 15})
+        before = self.db.read_bytes()
+        result = self.send("check", role="supervisor", report_facts=[first, first, second])
+        self.assertEqual(result["observations"], [
+            dict(id="second", repeated="test", original="first", idle_ms=20, done_to_start_ms=35,
+                 manual_interventions=0, model="effective-model",
+                 tokens={"cached_input": 0, "uncached_input": 15}),
+        ])
+        for changes in ({"revision": "sha-b"}, {"inputs": "new-inputs"},
+                        {"justified": True}, {"justified": None}, {"paused": True},
+                        {"paused": None}, {"revision": None}, {"inputs": None}):
+            candidate = dict(first, id="candidate", justified=False)
+            candidate.update(changes)
+            with self.subTest(changes=changes):
+                self.assertNotIn("observations", self.send(
+                    "check", role="supervisor", report_facts=[first, first, candidate]))
+        duplicate = dict(first, id="duplicate", justified=False)
+        conflict = dict(duplicate, justified=0)
+        for facts in ([first, duplicate, conflict], [first, conflict, duplicate]):
+            self.assertNotIn("observations", self.send(
+                "check", role="supervisor", report_facts=facts))
+        for times, expected in (
+            ({"done_at_ms": 10, "eligible_since_ms": 50}, {"done_to_start_ms": 35}),
+            ({"done_at_ms": 50, "eligible_since_ms": 25}, {"idle_ms": 20}),
+        ):
+            fact = dict(id="handoff", paused=False, started_at_ms=45, **times)
+            self.assertEqual(self.send("check", role="supervisor",
+                                       report_facts=[fact])["observations"], [
+                dict(expected, id="handoff"),
+            ])
+        self.assertNotIn("observations", self.send("check", role="supervisor"))
+        self.assertNotIn("observations", self.send(
+            "check", role="supervisor", report_facts=[first, first]))
+        for facts in ([first]*4, [None, {"id": []}, first], None):
+            self.assertNotIn("observations", self.send(
+                "check", role="supervisor", report_facts=facts))
+        self.assertNotIn("observations", self.send(
+            "check", role="controller", report_facts=[first, second]))
+        self.assertEqual(self.db.read_bytes(), before)
+        self.send("pause", decision="hold")
+        self.assertNotIn("observations", self.send(
+            "check", role="supervisor", report_facts=[first, second]))
+
     def test_check_refuses_invalid_or_mismatched_profile(self):
         for fields in ({}, {"role": "planner"}, {"role": "controller\nextra"}):
             self.assertIn("role", self.send("check", **fields, reject=True))
