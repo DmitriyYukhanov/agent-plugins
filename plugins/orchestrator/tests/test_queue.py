@@ -32,6 +32,8 @@ class QueueTests(unittest.TestCase):
             data["request"] = 1
         if action in ("resume", "pause"):
             data["decision_at"] = self.generation + 1
+        if action == "check":
+            del data["actor"], data["generation"]
         data.update(fields)
         command = [sys.executable, "-B", str(CLI), "--db", str(self.db)]
         if brief:
@@ -43,16 +45,73 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(process.returncode, 1)
             self.assertIn("Queue refused", process.stderr)
             self.assertEqual(process.stdout, "")
-            return
+            return process.stderr
         self.assertEqual(process.returncode, 0, process.stderr)
         response = json.loads(process.stdout)
-        self.assertEqual(response.get("brief"), True if brief and action not in (
-            "profile", "settings", "acceptance", "alert") else None)
+        self.assertEqual(response.get("brief"), True if action == "check" or (
+            brief and action not in ("profile", "settings", "acceptance", "alert")) else None)
         state = response["result"]
-        if action not in ("profile", "settings", "status", "acceptance", "alert"):
+        if action not in ("profile", "settings", "status", "acceptance", "alert", "check"):
             self.generation += 1
             self.assertEqual(state["generation"], self.generation)
         return state
+
+    def test_check_reads_worker_ids_and_builds_short_role_prompts(self):
+        before = self.send("check", role="controller")
+        self.assertEqual(before, {
+            "profile": self.send("profile"),
+            "state": None,
+            "prompt": "Run orchestrator:controller for board.",
+        })
+        self.assertFalse(self.db.exists())
+
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        self.send("done", **owner, evidence="private-acceptance-evidence")
+        brief = self.send("status", brief=True)["board"]
+        original_db = self.db.read_bytes()
+        for role, host in (("controller", "control"), ("supervisor", "watch")):
+            with self.subTest(role=role):
+                result = self.send("check", role=role, host=host, brief=True)
+                self.assertEqual(result, dict(
+                    profile=before["profile"], state=brief,
+                    prompt=f"Run orchestrator:{role} for board.",
+                ))
+                self.assertEqual(result["state"]["workers"][owner["issue"]], {
+                    "worker": owner["worker"], "claim": owner["claim"], "phase": "done",
+                })
+        self.assertEqual(self.db.read_bytes(), original_db)
+
+    def test_check_refuses_invalid_or_mismatched_profile(self):
+        for fields in ({}, {"role": "planner"}, {"role": "controller\nextra"}):
+            self.assertIn("role", self.send("check", **fields, reject=True))
+        self.assertIn("project", self.send("check", project="../board", role="controller", reject=True))
+
+        path = self.db.parent / "projects" / "board.json"
+        configured = json.loads(path.read_text())
+        self.enroll()
+        original_db = self.db.read_bytes()
+        for updated, error in (
+            (dict(configured, roles={"controller": "control"}), "supervisor"),
+            (dict(configured, roles=dict(configured["roles"], supervisor="other")), "Profile mismatch"),
+            (dict(configured, source="org/repo#90"), "Profile mismatch"),
+        ):
+            with self.subTest(error=error):
+                path.write_text(json.dumps(updated))
+                self.assertIn(error, self.send("check", role="supervisor", reject=True))
+        self.assertEqual(self.db.read_bytes(), original_db)
+
+    def test_check_refuses_unsupported_state_schema(self):
+        state = self.enroll()
+        state["schema"] = 99
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE projects SET data=? WHERE name=?", (json.dumps(state), "board"))
+        original_db = self.db.read_bytes()
+
+        self.assertIn("Unsupported state version", self.send("check", role="controller", reject=True))
+        self.assertEqual(self.send("status")["board"], state)
+        self.assertEqual(self.db.read_bytes(), original_db)
 
     def alert(self, actor, turn, incident="680:missed-window:2026-12-23T15:40Z", **fields):
         return self.send("alert", host=actor, actor=actor, turn=turn, incident=incident, **fields)

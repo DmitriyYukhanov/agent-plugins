@@ -375,6 +375,20 @@ def run(event, path):
     action = field(event, "action")
     if action == "profile":
         return profile(event, path.parent)
+    if action == "check":
+        role = field(event, "role")
+        require(role in ("controller", "supervisor"), "Invalid check role")
+        project = field(event, "project")
+        configured = profile({"project": project}, path.parent)
+        field(configured["roles"], role)
+        state = run({"action": "status", "project": project}, path).get(project)
+        if state is not None:
+            require(state.get("schema") == state_schema(state), "Unsupported state version")
+            require(state.get("roles") == configured["roles"] and
+                    state.get("source") == configured["source"], "Profile mismatch")
+            state = brief_state(state)
+        return {"profile": configured, "state": state,
+                "prompt": f"Run orchestrator:{role} for {project}."}
     if action == "settings":
         return settings(event.get("layers", []))
     if action == "acceptance":
@@ -441,14 +455,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         request = json.load(sys.stdin)
-        if request.get("action") not in ("profile", "status", "acceptance", "settings"):
+        action = request.get("action")
+        if action not in ("profile", "status", "acceptance", "settings", "check"):
             host_actor = os.getenv("CODEX_THREAD_ID")
             if host_actor:
                 require(host_actor == field(request, "actor"), "Wrong host session")
         result = run(request, args.db)
         response = {"version": VERSION, "result": result}
-        if args.brief:
-            action = request["action"]
+        if action == "check":
+            response["brief"] = True
+        elif args.brief:
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
             elif action not in ("profile", "settings", "acceptance", "alert"):
