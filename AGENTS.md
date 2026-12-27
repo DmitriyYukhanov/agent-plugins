@@ -64,6 +64,14 @@ A new `plugins/<name>/` directory needs all four. The pre-commit hook checks the
 
 Tracked hooks live in `.githooks/`. After cloning, run `git config core.hooksPath .githooks`.
 
+## Local checks and review
+
+Run the tests for the changed code and the contracts it depends on. For prompt-only changes, check plugin metadata and walk through a realistic scenario with the edited instructions. Keep local runs focused on the affected suites.
+
+Group small fixes that serve the same purpose. Get an independent Ponytail review and stop at the first clean pass. Allow one pass for wording, up to two for behavior, and up to three for safety or queue changes.
+
+Run every required gate and refresh the final `issue-to-pr` receipt on the commit at HEAD. After an Orchestrator release, have the supervisor check the changed behavior during ordinary checks and report what it can verify.
+
 ## Skill writing
 
 Before creating or changing a skill, read [`docs/skill-creation.md`](docs/skill-creation.md) for portable metadata, host extensions, capability and resource requirements, delegation, and validation. Keep generic skills independent of mandatory vendor CLIs or model settings. Declare host integration exceptions explicitly. Distinguish contract checks from behavioral evidence and report unavailable optional adapter checks without blocking unrelated work or releases.

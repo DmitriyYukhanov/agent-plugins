@@ -1,0 +1,30 @@
+name: Repository checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release-metadata:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check plugin versions and changelogs against the PR merge base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash .githooks/pre-commit --ci "$PR_BASE" "$PR_HEAD"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check plugin discovery and marketplace entries
+        run: python scripts/tests/test_catalog.py
+      - name: Check development skill entry points
+        run: python docs/tests/test_development_workflows.py
+      - name: Check voice transcription hook offline
+        run: python plugins/tg-voice/scripts/test_transcribe_voice.py

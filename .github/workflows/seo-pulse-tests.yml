@@ -7,6 +7,9 @@ on:
       - 'plugins/seo-pulse/**'
       - '.github/workflows/seo-pulse-tests.yml'
   pull_request:
+    paths:
+      - 'plugins/seo-pulse/**'
+      - '.github/workflows/seo-pulse-tests.yml'
 
 permissions:
   contents: read
@@ -25,4 +28,3 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m unittest discover -s plugins/seo-pulse/tests
-      - run: python scripts/tests/test_catalog.py
