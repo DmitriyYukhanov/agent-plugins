@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.14.0] - 2026-12-28
+
+### Added
+- Review finished task branches and remove them only with explicit permission and a verified revision.
+
 ## [1.13.0] - 2026-12-28
 
 ### Fixed
