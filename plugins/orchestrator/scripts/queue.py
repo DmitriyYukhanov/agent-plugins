@@ -371,6 +371,62 @@ def claim_alert(db, event, roles):
     return {"notify": change.rowcount == 1, "turn": owner[0] if owner else None}
 
 
+def queue_signals(state, now):
+    if not state:
+        return []
+    slot = state["slot"]
+    if slot:
+        if slot["expires"] <= now:
+            return ["expired_in_flight" if slot["in_flight"] else "grant_expired"]
+        return []
+    if not state["paused"] and any(w["phase"] == "waiting" for w in state["workers"].values()):
+        return ["waiting_with_free_slot"]
+    return []
+
+
+def report_signals(records):
+    if not isinstance(records, list) or len(records) > 3:
+        return []
+    by_id = {}
+    for record in records:
+        if isinstance(record, dict) and identifier(record.get("id")):
+            by_id.setdefault(record["id"], []).append(record)
+
+    seen = {}
+    observations = []
+    for operation, copies in by_id.items():
+        record = copies[0]
+        if len({json.dumps(copy, sort_keys=True) for copy in copies}) != 1 or record.get("paused") is not False:
+            continue
+        result = {}
+        kind, revision, inputs = (record.get(key) for key in ("kind", "revision", "inputs"))
+        justified = record.get("justified")
+        if (kind in ("request", "test") and identifier(revision) and identifier(inputs)
+                and type(justified) is bool):
+            fingerprint = kind, revision, inputs
+            original = seen.setdefault(fingerprint, operation)
+            if original != operation and not justified:
+                result.update(repeated=kind, original=original)
+        eligible, started, done = (record.get(key) for key in
+                                   ("eligible_since_ms", "started_at_ms", "done_at_ms"))
+        if type(eligible) is type(started) is int and 0 <= eligible <= started:
+            result["idle_ms"] = started - eligible
+        if type(done) is type(started) is int and 0 <= done <= started:
+            result["done_to_start_ms"] = started - done
+        manual = record.get("manual_interventions")
+        if type(manual) is int and manual >= 0:
+            result["manual_interventions"] = manual
+        model, tokens = record.get("model"), record.get("tokens")
+        if record.get("accepted") is True and identifier(model) and isinstance(tokens, dict):
+            measured = {key: tokens[key] for key in ("cached_input", "uncached_input", "output")
+                        if type(tokens.get(key)) is int and tokens[key] >= 0}
+            if measured:
+                result.update(model=model, tokens=measured)
+        if result:
+            observations.append(dict(result, id=operation))
+    return observations
+
+
 def run(event, path):
     action = field(event, "action")
     if action == "profile":
@@ -386,9 +442,16 @@ def run(event, path):
             require(state.get("schema") == state_schema(state), "Unsupported state version")
             require(state.get("roles") == configured["roles"] and
                     state.get("source") == configured["source"], "Profile mismatch")
-            state = brief_state(state)
-        return {"profile": configured, "state": state,
-                "prompt": f"Run orchestrator:{role} for {project}."}
+        result = {"profile": configured, "state": brief_state(state) if state is not None else None,
+                  "prompt": f"Run orchestrator:{role} for {project}."}
+        signals = queue_signals(state, int(time.time()))
+        if signals:
+            result["signals"] = signals
+        if role == "supervisor" and "report_facts" in event:
+            observations = report_signals(event["report_facts"])
+            if observations and state is not None and not state["paused"]:
+                result["observations"] = observations
+        return result
     if action == "settings":
         return settings(event.get("layers", []))
     if action == "acceptance":
@@ -402,8 +465,15 @@ def run(event, path):
         db = sqlite3.connect(path)
     try:
         if action == "status":
-            return {name: json.loads(data) for name, data in db.execute("SELECT name,data FROM projects")
-                    if "project" not in event or event["project"] == name}
+            query = "SELECT name,data FROM projects"
+            if "project" in event:
+                project = event["project"]
+                if not isinstance(project, str):
+                    return {}
+                rows = db.execute(query + " WHERE name=?", (project,))
+            else:
+                rows = db.execute(query)
+            return {name: json.loads(data) for name, data in rows}
         name = field(event, "project")
         db.execute("CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, data TEXT NOT NULL)")
         with db:

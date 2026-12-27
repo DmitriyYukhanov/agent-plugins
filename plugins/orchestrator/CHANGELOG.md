@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.15.0] - 2026-12-28
+
+### Added
+- Mark Codex role chats that are waiting for an owner decision.
+- Surface queue conditions and summarize measured observations from existing reports.
+
 ## [1.14.0] - 2026-12-28
 
 ### Added
