@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.0] - 2026-12-27
+
+### Added
+- Offer standing permission for internal coordination during project setup.
+
+### Changed
+- Verify worker cleanup and archival separately from task completion.
+
 ## [1.7.0] - 2026-12-27
 
 ### Changed

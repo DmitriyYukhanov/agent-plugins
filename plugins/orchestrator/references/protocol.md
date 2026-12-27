@@ -11,17 +11,31 @@ Run Python 3.10+ with the absolute path to `scripts/queue.py`. Send one JSON obj
 - For each queue mutation include action, project (stable local profile key), actor (actual controller session ID) and generation from the latest verified read or successful write. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
 - Verify plugin version at each handoff. Finish an operation under the rules it started with. On a major or schema change, stop new dispatch until the owner approves migration. A marketplace refresh alone does not establish which version a session loaded.
 
+## Internal messaging
+
+Setup offers one optional standing permission for coordination between verified agents in this project. Save a single private `Internal messaging: <scope>; owner decision: <source reference>` entry in the existing profile policy only after the owner explicitly agrees. Use it as a pointer to the decision. Replace or remove the entry when authority narrows or is revoked.
+
+At setup, assignment and resume, verify the controller ID and authorized reply route. Carry the applicable owner decision reference in the handoff. Before sending, verify the original owner decision and current scope against the sender and recipient's project, role, ID and current assignment where applicable, plus the message purpose. Reuse verified permission without asking again while it applies. Reuse unchanged evidence and read only what is needed to verify the decision and recipient. Host restrictions still apply. This permission covers internal coordination only. External sends, other projects and any new operations or access need their own authority.
+
+Honor current denials, limits and revocations. If a send is forbidden, do not ask again. Otherwise, when permission is missing, ask once through the host for that send only and keep the handoff pending. An issue note preserves evidence but does not prove delivery.
+
 ## Worker callbacks
 
-At setup, assignment and resume, verify the project's controller ID, the authorized reply route and, where required, a reference to the owner's direct permission for internal messages. Carry these in the handoff. If authorization is missing or unclear, report it and ask once through the host's approval path. Keep the affected handoff pending.
+Use the verified reply route and [internal messaging permission](#internal-messaging).
 
 Send REQUEST, WITHDRAW, PIN, YIELD, DONE or BLOCKED once to the verified controller. Include project, issue, claim, worker and any applicable request number, grant and evidence. Before waiting for a response or cleaning up, check the controller's receipt or the corresponding effect in the current queue. A local note or a successful send alone does not prove receipt. Receipt is not a grant. After REQUEST, wait for the explicit grant and verify it against the queue and any required project lock. After PIN, wait for confirmation of the exact revision under the same grant. Other callbacks require no new grant.
 
-If a send is uncertain, check the recipient and queue first. If neither confirms receipt or processing, preserve the evidence and report the handoff problem, including any unavailable route or missing permission. Keep the claim and any required lock pending until reconciled. Defer cleanup and archive until DONE receipt or processing is verified. Send no duplicate callback or second BLOCKED about a failed callback. Ordinary waits are not blockers.
+If a send is uncertain, check the recipient and queue first. If neither confirms receipt or processing, preserve the evidence and report the handoff problem, including any unavailable route or missing permission. Keep the claim and any required lock pending until reconciled. Follow [worker closure](#worker-closure) separately. Send no duplicate callback or second BLOCKED about a failed callback. Ordinary waits are not blockers.
 
 During an existing check, the controller compares new worker evidence with received callbacks and queue state. If a callback was missed, verify the original worker, claim, applicable request and grant, and check whether it was already handled. Recover only the missing action through the usual readiness, permission, pause and lock checks. Preserve any existing grant and reconcile its handoff. Never issue a second grant for the same request.
 
 Only the supervisor sends this signal, including when asked manually to check progress. The controller handles the missing queue action. The status skill and explicitly read-only checks only report. The supervisor verifies the suspected omission and checks both roles' history for the original callback and any previous supervisor signal. Match project, claim, event type and applicable request or grant, using the original evidence reference when needed. A delivered or uncertain callback or signal rules out another signal for that omission. Diagnose a controller stall after receipt separately. If the omission is confirmed, the controller is not handling it and sending is authorized, signal the controller immediately once with the original evidence and action needed. Verify its response. Respect project permissions, read-only checks and intentional pauses. If sending is unavailable or unauthorized, report the omission without taking over. The supervisor never grants a slot.
+
+## Worker closure
+
+DONE records the assignment outcome. The controller checks closure during existing checks when DONE is processed or recovered, or when new acceptance, resume or safe idle evidence arrives. Use the bound session ID, recent evidence and host state to verify closure separately from the queue. Recheck a reopened session before closing it. Never wake a worker to complete cleanup.
+
+Before cleanup or archive, verify DONE receipt or processing, idle state, and that no decision, acceptance, new assignment or uncertain effect is pending. Preserve permanent role sessions. Use close-session only with explicit authority to close that specific worker and when it can target that worker safely. Cleanup-only and archive-only permissions authorize just their respective actions. Identify task-owned temporary resources, including worktrees, files and temporary servers, and check for other users before removing files or stopping a process. Preserve shared, retained and unverified resources. Verify the archive at the host. If closure is pending or uncertain, report the reason and retain evidence for the next existing check.
 
 ## Quick checks
 
