@@ -90,6 +90,10 @@ class CatalogTests(unittest.TestCase):
         sections = set(re.findall(r"^### ([a-z0-9-]+)\s*$", readme, re.M))
         self.assertTrue({entry["name"] for entry in self.catalog}.issubset(sections))
 
+    def test_readme_omits_removed_issue_to_pr_drill(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("drill", readme, "README.md refers to the removed issue-to-pr drill")
+
     def test_readme_local_links_resolve(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         headings = re.findall(r"^#{1,6}\s+(.+?)\s*$", readme, re.M)
