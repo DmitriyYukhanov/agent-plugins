@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.16.0] - 2026-12-28
+
+### Fixed
+- Keep Codex heartbeats in their role chats and verify the first scheduled results after setup.
+
 ## [1.15.0] - 2026-12-28
 
 ### Added
