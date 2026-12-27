@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.11.0] - 2026-12-27
+
+### Added
+- Read the project profile, brief queue state and canonical heartbeat prompt in one check.
+
+### Changed
+- Track recurring problems through approved feedback and verify whether fixes help.
+
 ## [1.10.0] - 2026-12-27
 
 ### Fixed
