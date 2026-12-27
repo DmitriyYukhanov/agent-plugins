@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.0] - 2026-12-27
+
+### Added
+- Offer a shorter queue response for routine checks.
+
+### Changed
+- Group authorized steps under one grant and keep routine progress updates local.
+
 ## [1.8.0] - 2026-12-27
 
 ### Added
