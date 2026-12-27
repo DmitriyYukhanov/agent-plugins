@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.10.0] - 2026-12-27
+
+### Fixed
+- Recheck deferred worker closure before stopping an idle queue's timers.
+
 ## [1.9.0] - 2026-12-27
 
 ### Added
