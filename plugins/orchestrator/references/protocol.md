@@ -2,6 +2,12 @@
 
 Resolve resources from the installed plugin root, two levels above each skill directory. Use the [Codex Desktop adapter](../adapters/codex.md) or equivalent capabilities on another host. Use the same host and private database for all sessions in a project. Only the controller changes the work queue. Both monitoring roles can claim incident alerts. The local ledger coordinates cooperative sessions. It cannot authenticate callers, enforce production access or override the project's locks.
 
+## Planner scope
+
+Keep the planner role bound to its verified project and session ID, including on reuse or resume. These limits apply throughout this protocol, including live verification and internal messaging. The planner never lists, opens, reads, waits on, polls, manages or messages worker chats, even on request. Do not obtain worker chat activity indirectly through status, control, logs, linked threads in issues, another role or an architecture advisor.
+
+Only forward an explicit owner instruction to the verified assigned controller when authorized under [internal messaging](#internal-messaging). Check only the receipt of that handoff there once, including after a timeout. Report uncertain delivery without resending. Leave execution and monitoring to the controller. Send no unsolicited status requests.
+
 ## Read and write
 
 Run Python 3.10+ with the absolute path to `scripts/queue.py`. Send one JSON object on stdin. The command returns JSON with version and result. It exits 1 on refusal. The default database is ~/.orchestrator/state.sqlite. Use --db with the same absolute path for a separate installation. Keep it outside repositories. Store opaque IDs and evidence references only. Never pass secrets, message bodies or personal data.

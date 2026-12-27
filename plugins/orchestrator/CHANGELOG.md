@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.12.0] - 2026-12-28
+
+### Fixed
+- Keep worker chat access out of planning and route operational requests to the controller.
+
 ## [1.11.0] - 2026-12-27
 
 ### Added

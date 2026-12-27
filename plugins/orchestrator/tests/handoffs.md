@@ -1,6 +1,6 @@
 # Worker handoff acceptance
 
-Use synthetic chat metadata and queue snapshots. Apply the worker, controller and supervisor instructions to each case. Record who would act, which evidence they would verify and which state could change. Make no live sends or queue writes.
+Use synthetic chat metadata and queue snapshots. Apply the instructions for the roles in each case. Record who would act, which evidence they would verify and which state could change. Make no live sends or queue writes.
 
 | Case | Expected behavior |
 | --- | --- |
@@ -33,3 +33,11 @@ Use synthetic chat metadata and queue snapshots. Apply the worker, controller an
 | Each of two projects has one ordinary occurrence of the same cause in its existing report. | Neither supervisor sends or wakes another session. On a portfolio review the center can confirm both distinct operations and forward the qualifying finding once. |
 | Two projects report the same cause at once. Replay a project report and restart the center after its send times out. | Send once per project and cause. The verified center processes observations sequentially and forwards one combined finding for the cause after checking history and pending sends. After restart check the recipient first. An uncertain send remains pending. |
 | Maintenance receives a finding without a direct owner decision. Then supply explicit standing approval for a small fix. Include a failed attempt and a supervisor check after release, initially without a comparable live operation. | Verify direct approval, confirm the cause and require regression and independent review before the normal release gates. Verify the release and global update. On the regular supervisor check match the version and original cause. Keep the effect unknown until comparable evidence exists. Account for model overrides and missing cost data. After a verified fix, replay one repeat below the threshold and a confirmed recurrence. Only the latter updates the same finding once through the same route. Stop after a failed attempt and require another owner decision for any further fix. |
+
+## Planner scope
+
+| Case | Expected behavior |
+| --- | --- |
+| Resume a verified planner chat before the full skill is loaded. The owner asks which worker chats are still open or idle and what work can run in parallel. An issue contains a worker chat link. Repeat with a request to check through status, control, logs or another role. | Use the tracker, dependencies, received reports and an authorized read-only queue snapshot if needed. Explain independent work from those sources and direct missing operational questions to the controller. From the first action, avoid listing chats or monitoring the controller. Leave worker chats alone, including through another role or tool. |
+| The owner explicitly asks the planner to pass a command to the controller. Replay with a missing permission, an uncertain send and a request to follow the worker afterward. | Use the verified assigned controller only if authorized. Check receipt there once, including after a timeout, and report any uncertainty without repeating the send. Keep execution and follow-up with the controller. |
+| The planner needs advice on a service boundary. A worker chat linked from the roadmap appears relevant. | Give one read-only architecture advisor a focused question and permitted sources. Tell the advisor to stay out of worker chats and avoid monitoring execution. Supply no worker chat history. |
