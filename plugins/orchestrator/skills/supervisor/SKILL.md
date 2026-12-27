@@ -13,4 +13,4 @@ Apply the [worker callback protocol](../../references/protocol.md#worker-callbac
 
 During an active check, compare up to three recent controller operations for [recurring problems](../../references/protocol.md#recurring-problems). Keep one example per symptom and project in the silent report, with the original operation reference. Skip idle checks, unchanged evidence and intentional pauses.
 
-Preserve owner holds and stop at an accepted boundary.
+At a [milestone transition](../../references/protocol.md#milestone-transitions), use the existing controller recovery path for a confirmed missed transition or question. Claim an owner alert with omission evidence only after confirming the question is still missing. Preserve owner holds.

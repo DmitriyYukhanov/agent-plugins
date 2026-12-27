@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.13.0] - 2026-12-28
+
+### Fixed
+- Continue across milestone boundaries when acceptance and transition are delegated, and flag decisions that still need the owner.
+
 ## [1.12.0] - 2026-12-28
 
 ### Fixed

@@ -6,7 +6,7 @@ Resolve resources from the installed plugin root, two levels above each skill di
 
 Keep the planner role bound to its verified project and session ID, including on reuse or resume. These limits apply throughout this protocol, including live verification and internal messaging. The planner never lists, opens, reads, waits on, polls, manages or messages worker chats, even on request. Do not obtain worker chat activity indirectly through status, control, logs, linked threads in issues, another role or an architecture advisor.
 
-Only forward an explicit owner instruction to the verified assigned controller when authorized under [internal messaging](#internal-messaging). Check only the receipt of that handoff there once, including after a timeout. Report uncertain delivery without resending. Leave execution and monitoring to the controller. Send no unsolicited status requests.
+Only forward an explicit owner instruction to the verified assigned controller when authorized under [internal messaging](#internal-messaging). Check only the receipt of that handoff there once, including after a timeout. Report uncertain delivery without resending. Leave execution and monitoring to the controller. Send no unsolicited status requests. For a planning reply, follow [milestone transitions](#milestone-transitions).
 
 ## Read and write
 
@@ -55,6 +55,20 @@ Compare with the last verified checkpoint. Inspect changes and due work, includi
 Compare the entire scheduled instruction with `prompt` on existing ticks. At setup or an authorized update, leave an exact match alone. Before replacing any different text, verify and preserve all current restrictions and authority against the original decisions. Keep work and decisions at their sources. Replace stale exceptions and references in the private profile, and urgent steps and deadlines in the existing checkpoint. Replace the whole prompt with `prompt` and verify the host's saved text. If transfer is incomplete or editing is unauthorized, leave the old text intact and record drift once. Use the existing timer.
 
 On a full agreed pause, stop both timers only when no operations, deadlines, expected machine results or uncertain effects remain. Preserve the owner decision and recovery route, and respect the verified profile's restrictions. Keep safeguards active while work remains.
+
+## Milestone transitions
+
+Check the next authorized issues before completing a milestone and at the boundary. Report verified results, risks and recovery steps. Accept on simulated evidence only within verified owner delegation and the agreed product scope. Continue when acceptance and transition are authorized and required gates pass. Park work that depends on a missing decision, and continue independently authorized work where allowed. Preserve explicit pauses, owner prohibitions, manual gates and existing holds.
+
+Only the assigned controller requests a missing plan. Verify planning and messaging authority, check for an existing plan or handoff, then record the pending request in the existing checkpoint before sending once with the scope and original owner decision reference. Check receipt under [internal messaging](#internal-messaging), including after a timeout. After interruption with a pending checkpoint, send only if evidence confirms no attempt took place. The planner verifies delegated scope and replies when authorized with only the result link, including when no useful work remains.
+
+Select and start new items from the plan only under verified original delegation to select, accept and start work in that scope. Verify the approved list, dependencies, limits and gates. Planning authority alone covers the plan. If the goal is complete, record completion. An empty board alone creates no decision or backlog.
+
+## Owner decisions
+
+Ask promptly when a human decision is needed. Verify the role and messaging authority, honor read-only checks, and check the designated chat for an existing question. Open with **🔴 DECISION NEEDED** (localize the label) and the project or issue. Include the question, recommendation, what is blocked or can continue, and where to reply. Workers ask in their own chat in an ordinary assistant message.
+
+Only the controller and supervisor use the [alert claim](#incident-alerts). Both use `<project>:decision:<original gate or event ID>`, with a new ID for a distinct decision. On heartbeats use NOTIFY only after a successful claim. Keep repeated checks silent while the question is pending.
 
 ## Incident alerts
 
