@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.18.0] - 2026-12-28
+
+### Added
+- Show worker status in chat titles and flag when the queue needs an owner decision.
+
 ## [1.17.0] - 2026-12-28
 
 ### Fixed

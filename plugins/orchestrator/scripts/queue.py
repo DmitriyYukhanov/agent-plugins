@@ -12,6 +12,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["version"]
+INDICATOR_MARKS = {"owner": "🔴", "dependency": "🟡", "deferred": "⚪", "working": "🟢"}
 
 
 def require(condition, reason):
@@ -220,7 +221,16 @@ def transition(state, event, now):
         require(type(request) is int and request > 0, "Invalid request number")
         if action != "request":
             require(request == worker.get("request"), "Stale request")
-    if action == "request":
+    if action == "indicate":
+        require(not state["paused"], "Paused")
+        status = field(event, "status")
+        require(status in INDICATOR_MARKS, "Unknown indicator status")
+        indicator = {"status": status, "evidence": field(event, "evidence")}
+        previous = worker.get("indicator", {})
+        if previous.get("status") == "owner" and previous != indicator:
+            require(event.get("resolved") == previous["evidence"], "Stale or missing owner resolution")
+        worker["indicator"] = indicator
+    elif action == "request":
         require(request > worker.get("request", 0), "Stale request")
         require(not state["paused"] and worker["phase"] == "local", "Request already pending or paused")
         kind = field(event, "kind")
@@ -239,6 +249,8 @@ def transition(state, event, now):
             require("release" not in worker, "Already deployed")
         if "release" in worker:
             worker["post_release"] = True
+        if worker.get("indicator", {}).get("status") == "working":
+            worker.pop("indicator")
         worker.update(phase="waiting", request=request, kind=kind, operation=field(event, "operation"),
                       target=field(event, "target"))
     elif action == "withdraw":
@@ -312,6 +324,9 @@ def transition(state, event, now):
             if owns and "release" in slot:
                 worker["release"] = slot["release"]
             if action == "done":
+                indicator = worker.get("indicator", {})
+                require(indicator.get("status") != "owner" or event.get("resolved") == indicator["evidence"],
+                        "Resolve owner wait before finishing")
                 if worker["release_required"] or "release" in worker or "release" in event:
                     require("release" in worker and worker["release"] == event.get("release"),
                             "Receipt or release mismatch")
@@ -319,9 +334,12 @@ def transition(state, event, now):
                     require(type(event.get("request")) is int and event["request"] == worker["request"],
                             "Stale acceptance")
                 worker.pop("post_release", None)
+                worker.pop("indicator", None)
                 worker["phase"] = "done"
             else:
                 worker["phase"] = "local"
+                if worker.get("indicator", {}).get("status") == "working":
+                    worker.pop("indicator")
             if owns:
                 state["slot"] = None
     else:
@@ -384,6 +402,28 @@ def queue_signals(state, now):
     return []
 
 
+def queue_indicators(state, now):
+    indicators = {}
+    if not state:
+        return indicators
+    slot = state["slot"]
+    for worker in state["workers"].values():
+        session = worker.get("worker")
+        if not session or worker["phase"] == "done":
+            continue
+        status = worker.get("indicator", {}).get("status")
+        if status in ("owner", "dependency", "deferred"):
+            mark = INDICATOR_MARKS[status]
+        elif slot and session == slot["worker"]:
+            mark = INDICATOR_MARKS["working"] if slot["expires"] > now else "?"
+        elif worker["phase"] == "waiting":
+            mark = INDICATOR_MARKS["dependency"]
+        else:
+            mark = INDICATOR_MARKS.get(status, "?")
+        indicators[session] = mark
+    return indicators
+
+
 def report_signals(records):
     if not isinstance(records, list) or len(records) > 3:
         return []
@@ -444,7 +484,17 @@ def run(event, path):
                     state.get("source") == configured["source"], "Profile mismatch")
         result = {"profile": configured, "state": brief_state(state) if state is not None else None,
                   "prompt": f"Run orchestrator:{role} for {project}."}
-        signals = queue_signals(state, int(time.time()))
+        now = int(time.time())
+        indicators = queue_indicators(state, now)
+        result["indicators"] = indicators
+        if "marks" in event:
+            marks = event["marks"]
+            require(isinstance(marks, dict) and all(identifier(session) and
+                    (mark == "" or mark in INDICATOR_MARKS.values())
+                    for session, mark in marks.items()), "Invalid observed marks")
+            result["mismatches"] = sorted(session for session, expected in indicators.items()
+                                          if expected != "?" and session in marks and marks[session] != expected)
+        signals = queue_signals(state, now)
         if signals:
             result["signals"] = signals
         if role == "supervisor" and "report_facts" in event:
