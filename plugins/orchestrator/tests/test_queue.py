@@ -62,6 +62,7 @@ class QueueTests(unittest.TestCase):
             "profile": self.send("profile"),
             "state": None,
             "prompt": "Run orchestrator:controller for board.",
+            "indicators": {},
         })
         self.assertFalse(self.db.exists())
 
@@ -77,36 +78,151 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(result, dict(
                     profile=before["profile"], state=brief,
                     prompt=f"Run orchestrator:{role} for board.",
+                    indicators={},
                 ))
                 self.assertEqual(result["state"]["workers"][owner["issue"]], {
                     "worker": owner["worker"], "claim": owner["claim"], "phase": "done",
                 })
         self.assertEqual(self.db.read_bytes(), original_db)
 
+    def test_check_indicators_preserve_owner_wait_during_independent_work(self):
+        red, yellow, white, green = "🔴", "🟡", "⚪", "🟢"
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        session = worker["worker"]
+        other = self.assign("org/repo#3", "other", release=False)
+        launching = self.send("claim", issue="org/repo#4", release_required=False)
+        check = {"role": "controller"}
+        self.assertEqual(self.send("check", **check)["indicators"], {session: "?", "other": "?"})
+        self.assertEqual(self.send("check", **check, marks={session: red})["mismatches"], [])
+        self.assertIn("observed marks", self.send("check", **check, marks={session: []}, reject=True))
+        self.send("indicate", issue="org/repo#4", worker="unbound", reject=True,
+                  claim=launching["workers"]["org/repo#4"]["claim"], status="owner", evidence="turn-old")
+        wait = dict(worker, status="owner", evidence="turn-current")
+        for invalid in (dict(wait, actor="watch", host="watch"), dict(wait, generation=0),
+                        dict(wait, claim="old"), dict(wait, worker="other"), dict(wait, status="green"),
+                        dict(wait, evidence="")):
+            with self.subTest(invalid=invalid):
+                self.send("indicate", **invalid, reject=True)
+        self.send("indicate", **wait)
+        self.assertIn("resolution", self.send("indicate", **dict(wait, evidence="turn-old"), reject=True))
+        self.send("indicate", **other, status="deferred", evidence="accepted-deferral")
+        self.send("request", **worker, kind="check", operation="verify", target="lab")
+        scope = self.send("grant", **worker)["slot"]
+        evidence = dict(worker, status="working", evidence="work-log")
+        self.assertIn("resolution", self.send("indicate", **evidence, reject=True))
+        self.assertIn("resolution", self.send("indicate", **evidence, resolved="turn-old", reject=True))
+        claimed = dict(worker, grant=scope["grant"])
+        self.assertIn("owner", self.send("done", **claimed, evidence="done-log", reject=True))
+        before = self.db.read_bytes()
+        result = self.send("check", role="supervisor", host="watch",
+                           marks={session: "", "unbound": red})
+        self.assertEqual(result["indicators"], {session: red, "other": white})
+        self.assertEqual(result["mismatches"], [session])
+        self.assertEqual(result["state"]["slot"], scope)
+        self.assertNotIn("evidence", result["state"]["workers"][worker["issue"]])
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertNotIn("mismatches", self.send("check", **check))
+
+        self.send("pause", decision="hold")
+        self.assertIn("Paused", self.send("indicate", **evidence, resolved="turn-current", reject=True))
+        self.send("resume", decision="go")
+        self.send("indicate", **evidence, resolved="turn-current")
+        self.assertEqual(self.send("check", **check)["indicators"], {session: green, "other": white})
+        self.send("yield", **claimed, evidence="operation-log")
+        self.send("indicate", **worker, status="dependency", evidence="ticket-link")
+        self.assertEqual(self.send("check", **check)["indicators"], {session: yellow, "other": white})
+        state = self.send("done", **worker, evidence="done-log")
+        self.assertNotIn("indicator", state["workers"][worker["issue"]])
+        done = self.send("check", **check, marks={session: red})
+        self.assertEqual(done["indicators"], {"other": white})
+        self.assertEqual(done["mismatches"], [])
+        self.send("indicate", **evidence, reject=True)
+
+    def test_done_resolves_owner_wait_during_pause(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        self.send("indicate", **worker, status="owner", evidence="question")
+        self.send("pause", decision="hold")
+        self.assertIn("Paused", self.send("indicate", **worker, status="working",
+                                         evidence="answer", resolved="question", reject=True))
+        done = dict(worker, evidence="answer")
+        self.assertIn("owner", self.send("done", **done, reject=True))
+        self.assertIn("owner", self.send("done", **done, resolved="old-question", reject=True))
+        state = self.send("done", **done, resolved="question")
+        self.assertTrue(state["paused"])
+        self.assertEqual(state["workers"][worker["issue"]]["phase"], "done")
+        self.assertNotIn("indicator", state["workers"][worker["issue"]])
+
+    def test_indicate_resolves_owner_wait_during_pause_after_failed_done(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        cases = ((self.assign(release=True), "dependency", "🟡"),
+                 (self.assign("org/repo#3", "other", release=True), "deferred", "⚪"))
+        for worker, _, _ in cases:
+            self.send("indicate", **worker, status="owner", evidence="question")
+        self.send("pause", decision="hold")
+        for worker, status, mark in cases:
+            with self.subTest(status=status):
+                paused = self.send("status")["board"]
+                done = dict(worker, evidence="answer", resolved="question")
+                self.assertIn("Receipt", self.send("done", **done, reject=True))
+                self.assertEqual(self.send("status")["board"], paused)
+                indicate = dict(worker, status=status, evidence="remaining-gate")
+                for invalid in ({}, {"resolved": "old-question"}, {"resolved": "question", "status": "working"},
+                                {"resolved": "question", "status": "owner"}):
+                    self.send("indicate", **(indicate | invalid), reject=True)
+                state = self.send("indicate", **indicate, resolved="question")
+                self.assertTrue(state["paused"])
+                self.assertIsNone(state["slot"])
+                issue = worker["issue"]
+                self.assertEqual(state["workers"][issue], paused["workers"][issue] |
+                                 {"indicator": {"status": status, "evidence": "remaining-gate"}})
+                self.assertEqual(self.send("check", role="controller")["indicators"][worker["worker"]], mark)
+                self.send("indicate", **indicate, resolved="question", reject=True)
+                self.assertIn("Receipt", self.send("done", **done, reject=True))
+                self.send("request", **worker, kind="release", operation="ship", target="lab", reject=True)
+
     def test_check_signals_follow_queue_state_without_writing(self):
         self.enroll()
         self.send("resume", decision="go")
         owner = self.assign(release=False)
         scope = dict(operation="verify", target="lab")
-        self.send("request", **owner, kind="check", **scope)
+        self.send("indicate", **owner, status="working", evidence="local-work")
+        self.assertEqual(self.send("check", role="controller")["indicators"], {owner["worker"]: "🟢"})
+        waiting = self.send("request", **owner, kind="check", **scope)
+        self.assertNotIn("indicator", waiting["workers"][owner["issue"]])
         before = self.db.read_bytes()
         for role in ("controller", "supervisor"):
-            self.assertEqual(self.send("check", role=role)["signals"], ["waiting_with_free_slot"])
+            result = self.send("check", role=role)
+            self.assertEqual(result["signals"], ["waiting_with_free_slot"])
+            self.assertEqual(result["indicators"], {owner["worker"]: "🟡"})
         self.assertEqual(self.db.read_bytes(), before)
         self.send("pause", decision="hold")
         self.assertNotIn("signals", self.send("check", role="supervisor"))
         self.send("resume", decision="go")
         slot = self.send("grant", **owner)["slot"]
-        self.assertNotIn("signals", self.send("check", role="controller"))
+        result = self.send("check", role="controller")
+        self.assertNotIn("signals", result)
+        self.assertEqual(result["indicators"], {owner["worker"]: "🟢"})
+        self.send("indicate", **owner, status="working", evidence="shared-work")
         state = self.send("begin", **owner, grant=slot["grant"], **scope)
         self.assertNotIn("signals", self.send("check", role="controller"))
         state["slot"]["expires"] = 1
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE projects SET data=? WHERE name='board'", (json.dumps(state),))
         before = self.db.read_bytes()
-        self.assertEqual(self.send("check", role="supervisor")["signals"],
-                         ["expired_in_flight"])
+        result = self.send("check", role="supervisor")
+        self.assertEqual(result["signals"], ["expired_in_flight"])
+        self.assertEqual(result["indicators"], {owner["worker"]: "?"})
         self.assertEqual(self.db.read_bytes(), before)
+        self.send("settle", **owner, grant=slot["grant"], evidence="verified")
+        self.send("yield", **owner, grant=slot["grant"], evidence="handoff")
+        self.assertEqual(self.send("check", role="controller")["indicators"], {owner["worker"]: "?"})
+        self.send("indicate", **owner, status="working", evidence="new-local-work")
+        self.assertEqual(self.send("check", role="controller")["indicators"], {owner["worker"]: "🟢"})
 
     def test_check_report_facts_use_only_distinct_eligible_operations(self):
         self.enroll()
