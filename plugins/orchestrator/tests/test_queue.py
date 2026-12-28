@@ -38,9 +38,12 @@ class QueueTests(unittest.TestCase):
         command = [sys.executable, "-B", str(CLI), "--db", str(self.db)]
         if brief:
             command.append("--brief")
-        process = subprocess.run(command,
-                                 input=json.dumps(data), text=True, capture_output=True,
-                                 env=dict(os.environ, CODEX_THREAD_ID=host))
+        env = dict(os.environ)
+        if host is None:
+            env.pop("CODEX_THREAD_ID", None)
+        else:
+            env["CODEX_THREAD_ID"] = host
+        process = subprocess.run(command, input=json.dumps(data), text=True, capture_output=True, env=env)
         if reject:
             self.assertEqual(process.returncode, 1)
             self.assertIn("Queue refused", process.stderr)
@@ -139,6 +142,66 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(done["indicators"], {"other": white})
         self.assertEqual(done["mismatches"], [])
         self.send("indicate", **evidence, reject=True)
+
+    def test_worker_updates_own_indicator_and_reconciles_exact_answer(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        actor = worker["worker"]
+        identity = dict(worker, host=actor, actor=actor)
+        before = self.send("status")["board"]
+        self.send("indicate", **identity, status="owner", evidence="question-1")
+        original_generation = self.generation
+        self.assertEqual(self.send("check", role="controller")["indicators"][actor], "🔴")
+        self.send("indicate", **identity, status="owner", evidence="question-2", resolved="question-1")
+        self.assertEqual(self.send("check", role="controller")["indicators"][actor], "🔴")
+        resolution = dict(identity, status="working", evidence="answer-2", resolved="question-2")
+        self.assertIn("Read status again", self.send("indicate", **resolution,
+                                                    generation=original_generation, reject=True))
+        self.assertIn("owner resolution", self.send("indicate", **dict(resolution, resolved="question-1"),
+                                                    reject=True))
+        after = self.send("indicate", **resolution)
+        self.assertEqual(self.send("check", role="controller")["indicators"][actor], "🟢")
+        self.assertEqual(after["workers"][worker["issue"]].pop("indicator"),
+                         {"status": "working", "evidence": "answer-2"})
+        self.assertEqual(dict(after, generation=before["generation"], updated=before["updated"]), before)
+        self.assertIn("owner resolution", self.send("indicate", **resolution, reject=True))
+
+    def test_controller_cannot_apply_answer_already_reconciled_by_worker(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        self.send("indicate", **worker, status="owner", evidence="question")
+        reconciled = self.send("indicate", **worker, host="work", actor="work",
+                               status="dependency", evidence="gate", resolved="question")
+        self.assertIn("owner resolution", self.send("indicate", **worker, status="working",
+                                                    evidence="answer", resolved="question", reject=True))
+        self.assertEqual(self.send("status")["board"], reconciled)
+
+    def test_worker_indicator_authority_is_bound_to_host_and_assignment(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        other = self.assign(number="org/repo#3", worker="other", release=False)
+        identity = dict(worker, host="work", actor="work")
+        indicator = dict(identity, status="owner", evidence="question")
+        before = self.send("status")
+        for changes in ({"host": None}, {"host": ""}, {"host": "other"}, {"worker": "other"},
+                        {"actor": "watch", "host": "watch"}, {"claim": "stale"}, other):
+            with self.subTest(changes=changes):
+                self.send("indicate", **dict(indicator, **changes), reject=True)
+        self.send("request", **identity, kind="shared", operation="test", target="target", reject=True)
+        self.send("done", **identity, evidence="done", reject=True)
+        self.assertEqual(self.send("status"), before)
+
+        self.send("indicate", **indicator)
+        self.send("pause", decision="hold")
+        self.assertIn("Paused", self.send("indicate", **dict(indicator, status="working", resolved="question"),
+                                          reject=True))
+        state = self.send("indicate", **dict(indicator, status="dependency", evidence="gate", resolved="question"))
+        self.assertTrue(state["paused"])
+        self.send("done", **worker, evidence="done")
+        self.assertIn("Wrong worker", self.send("indicate", **indicator, reject=True))
 
     def test_done_resolves_owner_wait_during_pause(self):
         self.enroll()
