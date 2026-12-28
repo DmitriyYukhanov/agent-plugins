@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.20.0] - 2026-12-28
+
+### Changed
+
+- Reserve red chat titles for required questions awaiting an answer in that chat.
+
 ## [1.19.0] - 2026-12-28
 
 ### Fixed

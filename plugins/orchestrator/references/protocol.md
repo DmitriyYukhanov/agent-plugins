@@ -100,7 +100,7 @@ Use one managed prefix per chat.
 
 | Mark | Current evidence |
 | --- | --- |
-| 🔴 | The owner must answer or act. Keep red through clarification and independent work until the last required question in the chat is answered or canceled. |
+| 🔴 | A required owner question in this chat is awaiting an answer. Keep red through clarification and independent work until the last required question here is answered or canceled. |
 | 🟡 | A verified dependency, including CI or another assignment, or a request waiting for the slot. Slot waiting comes from the queue. |
 | ⚪ | The owner explicitly deferred the assignment to a later milestone or pause. A project dispatch pause alone does not classify its workers. |
 | 🟢 | Verified work is in progress or the worker holds an active, unexpired grant. |
@@ -111,7 +111,9 @@ The controller or a worker with [self-indicate support](../adapters/codex.md#cha
 
 Use targeted metadata and recent evidence by verified ID. Full traversal is for closure, lost state or another required check. If a host can rename chats, use the existing checkpoint and verified worker handoff to carry mark ownership across roles. Record confirmed transitions by ID and prefix, plus their evidence. Record cleanup when the last question resolves or the assignment completes. Reconcile a missing owned mark without waking the chat. Reread the title before a change, preserve the current text and any unowned or ambiguous mark, and skip writes on unchanged titles or read-only checks. Leave unbound and completed chats without new marks. Before clearing a completed assignment's mark, check that the chat has not been reused for acceptance or another assignment.
 
-If all remaining authorized work depends on owner action, directly or through verified dependencies, the controller marks its own chat red and uses the existing decision alert claim for one summary linking to the open questions. Reuse the same decision key for that wait, including after uncertain delivery. When work becomes runnable or the project-wide wait resolves, clear the managed controller mark only if no required question remains in that chat. The supervisor uses the existing controller recovery path for a verified missed signal. No new timers or polls.
+If all remaining authorized work depends on owner action, directly or through verified dependencies, the controller uses the existing decision alert claim for one summary linking to the open questions. Reuse the same decision key for that wait, including after uncertain delivery. The supervisor uses the existing controller recovery path for a verified missed alert. A summary of questions in other chats adds no requirement to answer in the controller chat.
+
+On the answer turn, reconcile your own red mark when the last required question in your chat is answered or canceled, even if other chats are still waiting. On the next normal reconciliation, the controller also clears any red mark it can verify it owns from an earlier project-wide wait if it has no open question of its own. Preserve manual and uncertain marks. Use existing checks without adding timers or polls.
 
 ### Decision resolution
 
@@ -119,9 +121,9 @@ In the answer turn, match the owner's reply or cancellation to the checkpointed 
 
 Before resuming, read back the worker's own title and remove or replace its managed red prefix when the last required question is resolved. Preserve manual marks. If title access is unavailable, record what remains pending. In a read-only check, report the observed resolution without writes or sends.
 
-On actual resolution, include the project, issue, claim, worker and question and answer references in any regular callback due now. Send that callback even if controller title metadata is unavailable. If none is due, read the bound controller's title metadata by exact ID. Send one status-only signal only when the title is red and this resolution could end the project-wide wait. Use the [internal messaging route](#internal-messaging) only under existing authority and verify receipt from the destination. Deduplicate by claim and resolved question evidence. Share evidence references, keep the reply in the worker chat, and request no separate acknowledgment or grant. If metadata, authority or delivery cannot be verified, checkpoint the pending reconciliation for the next existing controller check.
+On actual resolution, send any regular callback due now through the [worker callback protocol](#worker-callbacks). Include the project, issue, claim, worker and question and answer references. Leave the controller title unread and skip status-only messages. If a necessary write or callback is pending, retain the evidence for the next existing controller check.
 
-On receipt, the controller verifies the matching question and answer against the current assignment. Use `resolved` only if that question still matches the current owner indicator. Preserve any newer indicator, including a dependency or deferral. For a legacy wait, use the verified chat evidence and leave any newer indicator intact. Recompute the aggregate wait in that turn. If its own chat has no required question, remove the controller's managed stall prefix as soon as the wait ends or work becomes runnable. Other workers' open questions keep their own marks. Only the controller reconciles its title for this handoff. The status signal grants no slot or work authority. Use existing checks for pending reconciliation without adding timers.
+On receipt, the controller verifies the matching question and answer against the current assignment. Use `resolved` only if that question still matches the current owner indicator. Preserve any newer indicator, including a dependency or deferral. For a legacy wait, use the verified chat evidence and leave any newer indicator intact. Process the callback under its usual checks. The answer itself grants no slot or work authority.
 
 ## Incident alerts
 
