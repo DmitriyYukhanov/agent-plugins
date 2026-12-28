@@ -64,7 +64,7 @@ On each scheduled tick run `{"action":"check","project":"app","role":"controller
 
 Treat any `signals` as a reason to check existing evidence. A waiting request with a free slot still needs normal readiness and authority checks. Reconcile expired grants and uncertain effects under the usual rules.
 
-Compare with the last verified checkpoint. Inspect changes and due work, including replies, owner decisions, deadlines, session state, PR and CI changes, and timer health as applicable. Compare current content, revision or modification time. Generation alone can miss a late signal or edit. Reuse unchanged evidence, recheck required live state and locks, and finish silently if nothing changed or is due. Report the first relevant error with context and a reference.
+Apply [owner-decision waits](#owner-decisions) when checking for stalled work. Compare with the last verified checkpoint. Inspect changes and due work, including replies, owner decisions, deadlines, session state, PR and CI changes, and timer health as applicable. Compare current content, revision or modification time. Generation alone can miss a late signal or edit. Reuse unchanged evidence, recheck required live state and locks, and finish silently if nothing changed or is due. Report the first relevant error with context and a reference.
 
 Compare the entire scheduled instruction with `prompt` on existing ticks. At setup or an authorized update, leave an exact match alone. Before replacing any different text, verify and preserve all current restrictions and authority against the original decisions. Keep work and decisions at their sources. Replace stale exceptions and references in the private profile, and urgent steps and deadlines in the existing checkpoint. Use the host's ownership rules for schedule writes ([Codex](../adapters/codex.md#heartbeat-writes)). Replace the whole prompt with `prompt` and verify the host's saved text. If transfer is incomplete or editing is unauthorized, leave the old text intact and record drift once. Use the existing timer.
 
@@ -82,7 +82,13 @@ Select and start new items from the plan only under verified original delegation
 
 ## Owner decisions
 
-Ask promptly when a human decision is needed. Verify the role and messaging authority, honor read-only checks, and check the designated chat for an existing question. Open with **🔴 DECISION NEEDED** (localize the label) and the project or issue. Include the question, recommendation, what is blocked or can continue, and where to reply. Workers ask in their own chat in an ordinary assistant message.
+Ask promptly when a human decision is needed. Optional input leaves approved work moving. Verify the role and messaging authority, honor read-only checks, and check the designated chat for an existing question. Open with **🔴 DECISION NEEDED** (localize the label) and the project or issue. Include the question, recommendation, what is blocked or can continue, and where to reply. Workers ask in their own chat in an ordinary assistant message.
+
+Before waiting for a required decision, stop dependent work, reconcile anything in flight and yield a held slot only at a safe stop. Record the open question and the condition for resuming in the existing checkpoint. End the turn with the question after safety and handoff work.
+
+On every subsequent turn, including automatic continuations, a blocked worker checks the checkpoint and new input before work or expensive reads. Resume the dependent step only when its required decision is resolved. A new explicit instruction authorizes only the work it addresses. An urgent change in risk or a required safety step permits only the response it needs. Keep unresolved questions open. Repeat or clarify a question only on request. Otherwise end the turn without new tasks, checks, polling or repeat messages.
+
+The controller and supervisor leave waiting workers asleep and keep approved work moving in other chats. A pending question in a role chat holds only the work that depends on its answer. Keep handling other assignments, REQUEST and DONE, deadlines, safety checks and required handoffs within the role's authority. Leave the old question open without repeating it.
 
 Only the controller and supervisor use the [alert claim](#incident-alerts). Both use `<project>:decision:<original gate or event ID>`, with a new ID for a distinct decision. On heartbeats use NOTIFY only after a successful claim. Keep repeated checks silent while the question is pending.
 

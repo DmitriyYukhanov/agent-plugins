@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.17.0] - 2026-12-28
+
+### Fixed
+- Keep an open owner decision from triggering more work in the waiting chat.
+
 ## [1.16.0] - 2026-12-28
 
 ### Fixed
