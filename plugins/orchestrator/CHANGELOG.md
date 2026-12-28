@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.19.0] - 2026-12-28
+
+### Fixed
+- Clear resolved worker and project-wide decision marks when the owner answers.
+
 ## [1.18.0] - 2026-12-28
 
 ### Added

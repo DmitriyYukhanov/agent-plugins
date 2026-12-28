@@ -151,7 +151,7 @@ def sent_ids(release):
             if r["result"] == "SENT"}
 
 
-def transition(state, event, now):
+def transition(state, event, now, *, host_actor=None):
     action = field(event, "action")
     actor = field(event, "actor")
     if action == "enroll":
@@ -161,7 +161,11 @@ def transition(state, event, now):
         require(actor == roles["controller"], "Only the controller can enroll")
         return {"roles": roles, "source": field(event, "source"), "paused": True,
                 "generation": 0, "workers": {}, "slot": None}
-    require(state and actor == state["roles"]["controller"], "Wrong controller")
+    controller = state and actor == state["roles"]["controller"]
+    worker_indication = action == "indicate" and not controller
+    require(state and (controller or worker_indication), "Wrong controller")
+    if worker_indication:
+        require(host_actor == actor == field(event, "worker"), "Wrong host or worker session")
     workers = state["workers"]
     if action == "transfer":
         successor = field(event, "controller")
@@ -229,7 +233,7 @@ def transition(state, event, now):
         owner_wait = previous.get("status") == "owner"
         resolved = owner_wait and event.get("resolved") == previous["evidence"]
         require(not state["paused"] or (resolved and status in ("dependency", "deferred")), "Paused")
-        if owner_wait and previous != indicator:
+        if "resolved" in event or (owner_wait and previous != indicator):
             require(resolved, "Stale or missing owner resolution")
         worker["indicator"] = indicator
     elif action == "request":
@@ -469,7 +473,7 @@ def report_signals(records):
     return observations
 
 
-def run(event, path):
+def run(event, path, *, host_actor=None):
     action = field(event, "action")
     if action == "profile":
         return profile(event, path.parent)
@@ -548,7 +552,7 @@ def run(event, path):
                 # Both checks run in the same transaction. The project lock still precedes begin.
                 state = transition(state, dict(event, action="request"), now)
                 event = dict(event, action="grant")
-            state = transition(state, event, now)
+            state = transition(state, event, now, host_actor=host_actor)
             require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
                     "Profile mismatch")
             state.update(generation=event["generation"] + 1, schema=state_schema(state),
@@ -578,11 +582,11 @@ if __name__ == "__main__":
     try:
         request = json.load(sys.stdin)
         action = request.get("action")
+        host_actor = os.getenv("CODEX_THREAD_ID")
         if action not in ("profile", "status", "acceptance", "settings", "check"):
-            host_actor = os.getenv("CODEX_THREAD_ID")
             if host_actor:
                 require(host_actor == field(request, "actor"), "Wrong host session")
-        result = run(request, args.db)
+        result = run(request, args.db, host_actor=host_actor)
         response = {"version": VERSION, "result": result}
         if action == "check":
             response["brief"] = True
