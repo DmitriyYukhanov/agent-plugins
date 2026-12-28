@@ -156,6 +156,35 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(state["workers"][worker["issue"]]["phase"], "done")
         self.assertNotIn("indicator", state["workers"][worker["issue"]])
 
+    def test_indicate_resolves_owner_wait_during_pause_after_failed_done(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        cases = ((self.assign(release=True), "dependency", "🟡"),
+                 (self.assign("org/repo#3", "other", release=True), "deferred", "⚪"))
+        for worker, _, _ in cases:
+            self.send("indicate", **worker, status="owner", evidence="question")
+        self.send("pause", decision="hold")
+        for worker, status, mark in cases:
+            with self.subTest(status=status):
+                paused = self.send("status")["board"]
+                done = dict(worker, evidence="answer", resolved="question")
+                self.assertIn("Receipt", self.send("done", **done, reject=True))
+                self.assertEqual(self.send("status")["board"], paused)
+                indicate = dict(worker, status=status, evidence="remaining-gate")
+                for invalid in ({}, {"resolved": "old-question"}, {"resolved": "question", "status": "working"},
+                                {"resolved": "question", "status": "owner"}):
+                    self.send("indicate", **(indicate | invalid), reject=True)
+                state = self.send("indicate", **indicate, resolved="question")
+                self.assertTrue(state["paused"])
+                self.assertIsNone(state["slot"])
+                issue = worker["issue"]
+                self.assertEqual(state["workers"][issue], paused["workers"][issue] |
+                                 {"indicator": {"status": status, "evidence": "remaining-gate"}})
+                self.assertEqual(self.send("check", role="controller")["indicators"][worker["worker"]], mark)
+                self.send("indicate", **indicate, resolved="question", reject=True)
+                self.assertIn("Receipt", self.send("done", **done, reject=True))
+                self.send("request", **worker, kind="release", operation="ship", target="lab", reject=True)
+
     def test_check_signals_follow_queue_state_without_writing(self):
         self.enroll()
         self.send("resume", decision="go")

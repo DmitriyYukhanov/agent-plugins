@@ -222,13 +222,15 @@ def transition(state, event, now):
         if action != "request":
             require(request == worker.get("request"), "Stale request")
     if action == "indicate":
-        require(not state["paused"], "Paused")
         status = field(event, "status")
         require(status in INDICATOR_MARKS, "Unknown indicator status")
         indicator = {"status": status, "evidence": field(event, "evidence")}
         previous = worker.get("indicator", {})
-        if previous.get("status") == "owner" and previous != indicator:
-            require(event.get("resolved") == previous["evidence"], "Stale or missing owner resolution")
+        owner_wait = previous.get("status") == "owner"
+        resolved = owner_wait and event.get("resolved") == previous["evidence"]
+        require(not state["paused"] or (resolved and status in ("dependency", "deferred")), "Paused")
+        if owner_wait and previous != indicator:
+            require(resolved, "Stale or missing owner resolution")
         worker["indicator"] = indicator
     elif action == "request":
         require(request > worker.get("request", 0), "Stale request")
