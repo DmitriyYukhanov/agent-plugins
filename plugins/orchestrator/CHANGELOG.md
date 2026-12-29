@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.22.2] - 2026-12-29
+
+### Fixed
+
+- Clear stale green worker titles after verifying that work has stopped.
+- Continue approved work after a check or record what it is waiting for.
+
 ## [1.22.1] - 2026-12-29
 
 ### Fixed
