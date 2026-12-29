@@ -220,7 +220,8 @@ def transition(state, event, now, *, host_actor=None):
     require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
     slot = state["slot"]
     owns = slot and slot["issue"] == issue
-    if action in ("request", "withdraw", "grant", "pin"):
+    if action in ("request", "withdraw", "grant", "pin", "recover_deploy") or (
+            action == "done" and ("request" in event or (not owns and "request" in worker))):
         request = event.get("request")
         require(type(request) is int and request > 0, "Invalid request number")
         if action != "request":
@@ -272,7 +273,7 @@ def transition(state, event, now, *, host_actor=None):
         if worker["kind"] == "correction":
             state["slot"].update(worker["correction"])
         worker["phase"] = "holding"
-    elif action in ("begin", "pin", "settle", "renew", "yield", "done"):
+    elif action in ("begin", "pin", "recover_deploy", "settle", "renew", "yield", "done"):
         if owns:
             require(slot["grant"] == field(event, "grant"), "Stale grant")
         else:
@@ -286,16 +287,32 @@ def transition(state, event, now, *, host_actor=None):
                     and slot["target"] == field(event, "target")
                     and slot["operation"] == field(event, "operation"), "Cannot start operation")
             slot.update(in_flight=True, used=True)
-        elif action == "pin":
-            # A squash commit ID is only known after the merge. Keep the same grant.
-            require(not state["paused"] and slot["expires"] > now and slot["in_flight"]
-                    and slot["kind"] == "correction" and "revision" not in slot
+        elif action in ("pin", "recover_deploy"):
+            require(not state["paused"] and slot["in_flight"] and slot["used"] is True
+                    and slot["kind"] == "correction" and "release" not in slot and not slot.get("pending")
                     and field(event, "tree") == slot.get("tree"), "Cannot pin this merge")
             revision = field(event, "revision")
+            proof = field(event, "evidence")
             check_git_id(revision, slot["tree"])
             require(revision.casefold() != slot["tree"].casefold(), "Expected the merged commit ID")
             check_revision(worker, revision)
-            slot.update(revision=revision, merge_proof=field(event, "evidence"))
+            if action == "pin":
+                require(slot["expires"] > now and "revision" not in slot, "Cannot pin this merge")
+            else:
+                require(slot["expires"] <= now and slot["target"] == field(event, "target")
+                        and slot["corrects"] == field(event, "corrects") == worker["release"]["revision"]
+                        and slot.get("revision", revision) == revision and slot.get("merge_proof", proof) == proof,
+                        "Wrong or unexpired merge")
+                # Rotate only for deployment. The merge already consumed begin.
+                live, idle = field(event, "no_deploy_proof"), field(event, "idle_proof")
+                proofs = slot.get("recovery_proofs", [])
+                require(event.get("deployment") == "NOT_DEPLOYED" and event.get("operation_state") == "IDLE"
+                        and len({proof, live, idle}) == 3
+                        and {live, idle}.isdisjoint(proofs),
+                        "Verify deployment and queued or active operations again")
+                slot.update(operation="deploy", grant=str(uuid.uuid4()), expires=now + 28800,
+                            recovery_proofs=proofs + [live, idle])
+            slot.update(revision=revision, merge_proof=proof)
         elif action == "settle":
             require(slot["in_flight"], "No operation in flight")
             worker["evidence"] = field(event, "evidence")
@@ -336,9 +353,14 @@ def transition(state, event, now, *, host_actor=None):
                 if worker["release_required"] or "release" in worker or "release" in event:
                     require("release" in worker and worker["release"] == event.get("release"),
                             "Receipt or release mismatch")
-                if not owns and worker.get("post_release"):
-                    require(type(event.get("request")) is int and event["request"] == worker["request"],
-                            "Stale acceptance")
+                if not state["paused"]:
+                    facts = event.get("facts")
+                    rows = report_signals([dict(facts, id=worker["claim"])]) if isinstance(facts, dict) else []
+                    observation = rows[0] if rows else {"id": worker["claim"]}
+                    if "release" in worker:
+                        observation["corrections"] = len(worker.get("previous_releases", []))
+                    if len(observation) > 1:
+                        state["observations"] = state.get("observations", [])[-2:] + [observation]
                 worker.pop("post_release", None)
                 worker.pop("indicator", None)
                 worker["phase"] = "done"
@@ -403,8 +425,15 @@ def queue_signals(state, now):
         if slot["expires"] <= now:
             return ["expired_in_flight" if slot["in_flight"] else "grant_expired"]
         return []
-    if not state["paused"] and any(w["phase"] == "waiting" for w in state["workers"].values()):
-        return ["waiting_with_free_slot"]
+    if not state["paused"]:
+        workers = state["workers"].values()
+        pending = [w for w in workers if w["phase"] != "done"]
+        if any(w["phase"] == "waiting" for w in pending):
+            return ["waiting_with_free_slot"]
+        if len(pending) < len(workers) and all(
+                w["phase"] == "local" and w.get("indicator", {}).get("status")
+                in ("owner", "deferred", "dependency") for w in pending):
+            return ["check_next_plan"]
     return []
 
 
@@ -442,14 +471,16 @@ def report_signals(records):
     observations = []
     for operation, copies in by_id.items():
         record = copies[0]
-        if len({json.dumps(copy, sort_keys=True) for copy in copies}) != 1 or record.get("paused") is not False:
+        if (record.get("paused") is not False or record.get("accepted", True) is not True
+                or len({json.dumps(copy, sort_keys=True) for copy in copies}) != 1):
             continue
         result = {}
         kind, revision, inputs = (record.get(key) for key in ("kind", "revision", "inputs"))
         justified = record.get("justified")
-        if (kind in ("request", "test") and identifier(revision) and identifier(inputs)
-                and type(justified) is bool):
-            fingerprint = kind, revision, inputs
+        scope = (record.get("method"), record.get("target")) if kind == "call" else ()
+        if (kind in ("request", "test", "call") and identifier(revision) and identifier(inputs)
+                and all(map(identifier, scope)) and type(justified) is bool):
+            fingerprint = kind, revision, inputs, scope
             original = seen.setdefault(fingerprint, operation)
             if original != operation and not justified:
                 result.update(repeated=kind, original=original)
@@ -459,11 +490,16 @@ def report_signals(records):
             result["idle_ms"] = started - eligible
         if type(done) is type(started) is int and 0 <= done <= started:
             result["done_to_start_ms"] = started - done
-        manual = record.get("manual_interventions")
-        if type(manual) is int and manual >= 0:
-            result["manual_interventions"] = manual
+            if "idle_ms" in result:
+                result["eligible_handoff_ms"] = started - max(done, eligible)
+        for key in ("manual_interventions", "service_messages"):
+            if type(record.get(key)) is int and record[key] >= 0:
+                result[key] = record[key]
+        if record.get("difficulty") in ("mechanical", "diagnosis", "development", "complex"):
+            result["difficulty"] = record["difficulty"]
         model, tokens = record.get("model"), record.get("tokens")
-        if record.get("accepted") is True and identifier(model) and isinstance(tokens, dict):
+        if (record.get("accepted") is True and identifier(model) and re.fullmatch(r"[\w./:-]+", model)
+                and isinstance(tokens, dict)):
             measured = {key: tokens[key] for key in ("cached_input", "uncached_input", "output")
                         if type(tokens.get(key)) is int and tokens[key] >= 0}
             if measured:
@@ -471,6 +507,21 @@ def report_signals(records):
         if result:
             observations.append(dict(result, id=operation))
     return observations
+
+
+def supervisor_observations(saved, facts):
+    rows = {row["id"]: row for row in saved}
+    for row in report_signals(facts):
+        previous = rows.get(row["id"], {})
+        if any(previous[key] != row[key] for key in previous.keys() & row.keys() - {"tokens"}):
+            continue
+        if "tokens" in previous and "tokens" in row:
+            old, new = previous["tokens"], row["tokens"]
+            if any(old[key] != new[key] for key in old.keys() & new.keys()):
+                continue
+            row["tokens"] = old | new
+        rows[row["id"]] = previous | row
+    return list(rows.values())
 
 
 def run(event, path, *, host_actor=None):
@@ -503,9 +554,9 @@ def run(event, path, *, host_actor=None):
         signals = queue_signals(state, now)
         if signals:
             result["signals"] = signals
-        if role == "supervisor" and "report_facts" in event:
-            observations = report_signals(event["report_facts"])
-            if observations and state is not None and not state["paused"]:
+        if role == "supervisor" and state and not state["paused"]:
+            observations = supervisor_observations(state.get("observations", []), event.get("report_facts"))
+            if observations:
                 result["observations"] = observations
         return result
     if action == "settings":
@@ -571,13 +622,17 @@ def brief_state(state):
         else:
             workers[issue] = {key: value for key, value in worker.items()
                               if key != "previous_releases"}
-    return dict(state, workers=workers)
+    brief = dict(state, workers=workers)
+    brief.pop("observations", None)
+    return brief
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=Path.home() / ".orchestrator" / "state.sqlite")
-    parser.add_argument("--brief", action="store_true", help="omit completed task details and release history")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--full", action="store_true", help="include full state on routine writes")
+    output.add_argument("--brief", action="store_true", help="omit completed task details and release history")
     args = parser.parse_args()
     try:
         request = json.load(sys.stdin)
@@ -590,7 +645,9 @@ if __name__ == "__main__":
         response = {"version": VERSION, "result": result}
         if action == "check":
             response["brief"] = True
-        elif args.brief:
+        elif args.brief or (not args.full and action in (
+                "enroll", "pause", "resume", "claim", "adopt", "bind", "transfer", "cancel",
+                "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")):
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
             elif action not in ("profile", "settings", "acceptance", "alert"):
