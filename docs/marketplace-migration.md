@@ -1,27 +1,12 @@
-# Marketplace migration
+# Marketplace configuration
 
-The repository is now `DmitriyYukhanov/agent-plugins`. Its marketplace ID remains
-`dmitriy-claude-plugins`, so existing installs keep their
-`<plugin>@dmitriy-claude-plugins` keys.
+Use `DmitriyYukhanov/agent-plugins` as the repository address and
+`dmitriy-claude-plugins` as the marketplace ID. Installed plugins use the ID in
+their settings keys, for example `humanizer@dmitriy-claude-plugins`.
 
-New installs use the new repository address:
+For a new installation, follow the [installation guide](../README.md#install).
 
-```sh
-claude plugin marketplace add DmitriyYukhanov/agent-plugins
-codex plugin marketplace add DmitriyYukhanov/agent-plugins
-```
-
-The repository address and marketplace ID serve different purposes. The address
-locates the catalog; its top-level `name` identifies installed plugins and their
-settings. Keeping that name avoids an uninstall and reinstall migration.
-
-Claude Code's [`renames` map](https://code.claude.com/docs/en/plugins/host-marketplace#rename-or-remove-a-plugin)
-migrates plugin names within a marketplace. It does not document an alias for a
-marketplace name. Codex's documented marketplace commands are `add`, `list`,
-`upgrade`, and `remove`; they do not include a rename command. See
-[Package your plugin](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli).
-
-## Phase 1: update the source, keep the ID
+## Update an existing source
 
 For each installation, identify its configuration root before editing anything.
 Claude Code profiles can use different `CLAUDE_CONFIG_DIR` values; Codex uses
@@ -37,7 +22,7 @@ prove which configuration a running client uses.
 4. Refresh the marketplace through the host's command when you are ready to fetch
    its latest catalog. Check installed state again after the refresh.
 
-For Codex, the existing registration in `config.toml` has this form:
+For Codex, check the registration in `config.toml`. An SSH registration looks like this.
 
 ```toml
 [marketplaces.dmitriy-claude-plugins]
@@ -56,7 +41,7 @@ including plugins whose `enabled` flag is `false`.
 
 For Claude Code, inspect the existing entry in
 `<configuration-root>/plugins/known_marketplaces.json`. A GitHub registration
-uses a nested source object:
+stores the owner and repository in a nested object.
 
 ```json
 {
@@ -134,8 +119,7 @@ claude plugin marketplace update dmitriy-claude-plugins
 Run each command against the intended configuration root. A refresh can fetch
 new catalog contents; it is separate from checking local files.
 
-Claude Code's marketplace auto-update also updates installed plugins after a
-session starts. To enable it, use `/plugin`, open Marketplaces, select
+Claude Code can check for updates when a session starts. To enable it, use `/plugin`, open Marketplaces, select
 `dmitriy-claude-plugins`, and choose Enable auto-update. The running session keeps
 the versions it already loaded until plugins reload. See
 [Keep plugins updated](https://code.claude.com/docs/en/discover-plugins#keep-plugins-updated).
@@ -145,23 +129,3 @@ one to its TOML configuration.
 
 To roll back the source change, restore the edited files from their backups.
 Do not restore a whole configuration root over newer sessions or account state.
-
-## Phase 2: optional marketplace ID change
-
-Changing the marketplace ID to `dmitriy-agent-plugins` is a separate migration.
-It requires new install keys, cache locations, and settings references. Keep
-Phase 1's stable ID until a migration has been tested on every supported host.
-
-Before that migration, export an inventory for each configuration root and every
-user, project, local, or managed scope that references the old ID. Include
-disabled plugins, pinned versions, plugin options, and persistent data. Back up
-those files privately. Install and verify the corresponding plugins under the
-new ID, then restore each scope's enabled state and options. Installing from a
-new catalog can select newer versions, so verify version parity explicitly.
-
-Do not start by removing the old marketplace. Claude Code's
-[`marketplace remove`](https://code.claude.com/docs/en/plugins/cli-reference#plugin-marketplace-remove)
-can uninstall all its plugins and delete their saved options, secrets, and data.
-Retire the old registration only after the new installs and any data migration
-are verified and those deletions are acceptable. Managed settings require their
-administrator to update the references.

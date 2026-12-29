@@ -44,6 +44,24 @@ class CatalogTests(unittest.TestCase):
                     self.assertTrue(manifest[field].strip(), f"Empty {field}")
                     self.assertEqual(entry[field], manifest[field], f"{field} differs")
 
+    def test_latest_changelog_versions_match_the_catalog(self):
+        for plugin in self.catalog:
+            with self.subTest(plugin=plugin["name"]):
+                path = ROOT / plugin["source"] / "CHANGELOG.md"
+                latest = re.search(r"^## \[(\d+\.\d+\.\d+)\]", path.read_text(encoding="utf-8"), re.M)
+                self.assertIsNotNone(latest, "Missing version heading")
+                self.assertEqual(plugin["version"], latest[1])
+
+    def test_plugin_tables_match_the_current_catalog(self):
+        names = [entry["name"] for entry in self.catalog]
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        table = "\n".join(line for line in readme.splitlines() if line.startswith("|"))
+        links = re.findall(r"\[([a-z0-9-]+)\]\(#\1\)", table)
+        self.assertCountEqual(links, names)
+        guide = (ROOT / "docs/plugin-compatibility.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| `([a-z0-9-]+)` \|", guide, re.M)
+        self.assertCountEqual(rows, names)
+
     def test_each_plugin_has_discoverable_skill_frontmatter(self):
         for entry in self.catalog:
             skills = ROOT / entry["source"] / "skills"
