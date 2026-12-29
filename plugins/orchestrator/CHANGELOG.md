@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.21.0] - 2026-12-29
+
+### Added
+
+- Verify project permissions during setup and offer optional feedback through an existing route.
+
+### Fixed
+
+- Continue approved planner handoffs and milestone transitions without asking again for verified permissions.
+
 ## [1.20.0] - 2026-12-28
 
 ### Changed
