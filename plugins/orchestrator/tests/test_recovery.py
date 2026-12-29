@@ -226,3 +226,55 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.check(marks={"worker": "🟠"})["handoff_mark_rechecks"], ["worker"])
         self.send("indicate", **self.owner, status="dependency", evidence="separate-wait")
         self.assertNotIn("handoff_mark_rechecks", self.check(marks={"worker": "🟠"}))
+
+    def test_confirmed_early_done_can_be_reconciled_during_pause(self):
+        self.send("pause", decision="hold", decision_at=2)
+        with self.assertRaises(ValueError):
+            self.expect()
+        with self.assertRaises(ValueError):
+            self.expect(delivered="")
+        with self.assertRaises(ValueError):
+            self.expect(delivered="delivery-turn-1", actor="worker")
+        with self.assertRaises(ValueError):
+            self.send("done", **self.owner, step=1, evidence="already finished")
+        self.expect(delivered="delivery-turn-1")
+        with self.assertRaises(ValueError):
+            self.recover()
+        done = self.send("done", **self.owner, step=1, evidence="already finished")
+        self.assertTrue(done["paused"])
+        self.assertIsNone(done["slot"])
+        worker = done["workers"][self.owner["issue"]]
+        self.assertEqual(worker["phase"], "done")
+        self.assertEqual(worker["handoff_delivery"], dict(step=1, turn="turn-local", delivered="delivery-turn-1"))
+
+    def test_confirmed_delivery_under_wait_never_wakes_even_after_wait_resolves(self):
+        self.send("indicate", **self.owner, status="owner", evidence="unrelated question")
+        with self.assertRaises(ValueError):
+            self.expect()
+        self.expect(delivered="delivery-turn-1")
+        with self.assertRaisesRegex(ValueError, "owner"):
+            self.send("done", **self.owner, step=1, evidence="result")
+        with self.assertRaises(ValueError):
+            self.request(step=1)
+        self.send("report", **self.owner, step=1, evidence="existing result")
+        self.assertEqual(self.check()["indicators"], {"worker": "🔴"})
+        somebody_else = self.assign("org/repo#3", "other")
+        slot = self.request("reserve", owner=somebody_else)["slot"]
+        self.assertEqual(slot["worker"], "other")
+        self.send("yield", **somebody_else, grant=slot["grant"], evidence="independent operation deferred")
+        self.expect(step=2, turn="turn-local-2", delivered="delivery-turn-2")
+        self.send("indicate", **self.owner, status="working", evidence="continued", resolved="unrelated question")
+        view = self.check(observation=dict(self.observation, step=2, turn="turn-local-2", newest_turn="turn-local-2"))
+        self.assertNotIn("missing_handoff_results", view)
+        self.assertTrue(view["handoff_rechecks"]["worker"]["reconciliation_only"])
+        with self.assertRaises(ValueError):
+            self.recover(step=2, turn="turn-local-2", newest_turn="turn-local-2")
+        stop = CLI.with_name("stop.py")
+        hook = dict(hook_event_name="Stop", stop_hook_active=False, permission_mode="default",
+                    session_id="worker", turn_id="turn-local-2")
+        reply = subprocess.run([sys.executable, "-B", str(stop), "--db", str(self.db)],
+                               input=json.dumps(hook), text=True, capture_output=True,
+                               env=dict(os.environ, CODEX_THREAD_ID="worker"))
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(reply.stdout, "")
+        self.send("report", **self.owner, step=2, evidence="independent work completed")

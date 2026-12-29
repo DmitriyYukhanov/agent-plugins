@@ -226,6 +226,8 @@ def close_handoff(worker, event):
     if handoff or "step" in event:
         step = event.get("step")
         require(handoff and type(step) is int and step == handoff["step"], "Stale or missing handoff step")
+        if "delivered" in handoff:
+            worker["handoff_delivery"] = {key: handoff[key] for key in ("step", "turn", "delivered")}
         del worker["handoff"]
 
 
@@ -352,12 +354,15 @@ def transition(state, event, now, *, host_actor=None):
         step = event.get("step")
         handoff = worker.get("handoff")
         turn = field(event, "turn")
-        require(worker["phase"] == "local" and not state["paused"] and not handoff_waiting(worker),
+        delivered = field(event, "delivered") if "delivered" in event else None
+        available = not state["paused"] and not handoff_waiting(worker)
+        require(worker["phase"] == "local" and (available or delivered),
                 "Only unpaused local work without a wait can be expected")
         require(type(step) is int, "Invalid handoff step")
         if "supersedes" in event:
             previous = field(event, "supersedes")
-            require(handoff and step == handoff["step"] and previous == handoff_turn(handoff)
+            require(available and not delivered and handoff and "delivered" not in handoff
+                    and step == handoff["step"] and previous == handoff_turn(handoff)
                     and turn not in (previous, handoff["turn"]) and field(event, "newest_turn") == turn
                     and field(event, "evidence"), "Verify the replacement handoff turn")
             key = "recovery_turn" if handoff.get("recovery_attempted") else "turn"
@@ -366,6 +371,8 @@ def transition(state, event, now, *, host_actor=None):
         else:
             require(not handoff and step > worker.get("last_step", 0), "Open or stale handoff step")
             worker.update(handoff=dict(step=step, turn=turn), last_step=step)
+            if delivered:
+                worker["handoff"]["delivered"] = delivered
     elif action == "report":
         require("handoff" in worker, "No open handoff")
         evidence = field(event, "evidence")
@@ -376,6 +383,7 @@ def transition(state, event, now, *, host_actor=None):
         step = event.get("step")
         require(handoff and type(step) is int and step == handoff["step"]
                 and field(event, "turn") == handoff["turn"], "Stale handoff")
+        require("delivered" not in handoff, "Only reconcile the delivered handoff")
         if "recovery_turn" in event:
             turn = field(event, "recovery_turn")
             require(handoff.get("recovery_attempted") and "recovery_turn" not in handoff
@@ -392,6 +400,7 @@ def transition(state, event, now, *, host_actor=None):
     elif action == "request":
         require(request > worker.get("request", 0), "Stale request")
         require(not state["paused"] and worker["phase"] == "local", "Request already pending or paused")
+        require("delivered" not in worker.get("handoff", {}), "Reconcile the delivered handoff before requesting")
         kind = field(event, "kind")
         require(kind in ("check", "release", "shared", "correction"), "Unknown operation kind")
         if kind == "correction":
@@ -614,6 +623,9 @@ def check_handoffs(state, event, result, indicators):
             rechecks[session]["recovery_attempted"] = True
         if handoff.get("needs_turn"):
             rechecks[session]["needs_turn"] = True
+        if "delivered" in handoff:
+            rechecks[session]["reconciliation_only"] = True
+            continue
         seen = observations.get(session, {})
         if (fresh and not state["paused"] and not handoff_waiting(worker) and not handoff.get("needs_turn")
                 and seen.get("status") == "idle" and seen["step"] == handoff["step"]
