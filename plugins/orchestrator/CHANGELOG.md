@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.22.0] - 2026-12-29
+
+### Added
+
+- Resume a verified correction after expiry without repeating the merge.
+- Show supervisors recent handoff times, corrections and measured usage.
+
+### Changed
+
+- Shorten routine queue replies and limit planning reads to the question.
+- Use Astra 6.3 Medium for ordinary development unless overridden.
+
+### Fixed
+
+- Reject stale completion reports after a worker releases its slot.
+- Confirm assignments before work and check the next plan when eligible work runs out.
+
 ## [1.21.0] - 2026-12-29
 
 ### Added

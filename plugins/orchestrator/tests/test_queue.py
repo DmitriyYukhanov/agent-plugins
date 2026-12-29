@@ -25,7 +25,7 @@ class QueueTests(unittest.TestCase):
                     schedules={})
         (folder / "board.json").write_text(json.dumps(spec))
 
-    def send(self, action, *, brief=False, reject=False, host="control", **fields):
+    def send(self, action, *, brief=False, full=False, reject=False, host="control", **fields):
         data = {"action": action, "actor": "control", "project": "board",
                 "generation": self.generation}
         if action in ("request", "withdraw", "grant"):
@@ -38,12 +38,18 @@ class QueueTests(unittest.TestCase):
         command = [sys.executable, "-B", str(CLI), "--db", str(self.db)]
         if brief:
             command.append("--brief")
+        if full:
+            command.append("--full")
         env = dict(os.environ)
         if host is None:
             env.pop("CODEX_THREAD_ID", None)
         else:
             env["CODEX_THREAD_ID"] = host
         process = subprocess.run(command, input=json.dumps(data), text=True, capture_output=True, env=env)
+        if full and brief:
+            self.assertEqual(process.returncode, 2)
+            self.assertIn("--full", process.stderr)
+            return
         if reject:
             self.assertEqual(process.returncode, 1)
             self.assertIn("Queue refused", process.stderr)
@@ -51,8 +57,11 @@ class QueueTests(unittest.TestCase):
             return process.stderr
         self.assertEqual(process.returncode, 0, process.stderr)
         response = json.loads(process.stdout)
-        self.assertEqual(response.get("brief"), True if action == "check" or (
-            brief and action not in ("profile", "settings", "acceptance", "alert")) else None)
+        routine = action in ("enroll", "pause", "resume", "claim", "adopt", "bind", "transfer", "cancel",
+                             "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")
+        compact = action == "check" or (routine and not full) or (
+            brief and action not in ("profile", "settings", "acceptance", "alert"))
+        self.assertEqual(response.get("brief"), True if compact else None)
         state = response["result"]
         if action not in ("profile", "settings", "status", "acceptance", "alert", "check"):
             self.generation += 1
@@ -81,7 +90,7 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(result, dict(
                     profile=before["profile"], state=brief,
                     prompt=f"Run orchestrator:{role} for board.",
-                    indicators={},
+                    indicators={}, signals=["check_next_plan"],
                 ))
                 self.assertEqual(result["state"]["workers"][owner["issue"]], {
                     "worker": owner["worker"], "claim": owner["claim"], "phase": "done",
@@ -136,7 +145,7 @@ class QueueTests(unittest.TestCase):
         self.send("yield", **claimed, evidence="operation-log")
         self.send("indicate", **worker, status="dependency", evidence="ticket-link")
         self.assertEqual(self.send("check", **check)["indicators"], {session: yellow, "other": white})
-        state = self.send("done", **worker, evidence="done-log")
+        state = self.send("done", **worker, request=1, evidence="done-log")
         self.assertNotIn("indicator", state["workers"][worker["issue"]])
         done = self.send("check", **check, marks={session: red})
         self.assertEqual(done["indicators"], {"other": white})
@@ -300,6 +309,7 @@ class QueueTests(unittest.TestCase):
         result = self.send("check", role="supervisor", report_facts=[first, first, second])
         self.assertEqual(result["observations"], [
             dict(id="second", repeated="test", original="first", idle_ms=20, done_to_start_ms=35,
+                 eligible_handoff_ms=20,
                  manual_interventions=0, model="effective-model",
                  tokens={"cached_input": 0, "uncached_input": 15}),
         ])
@@ -337,6 +347,19 @@ class QueueTests(unittest.TestCase):
         self.send("pause", decision="hold")
         self.assertNotIn("observations", self.send(
             "check", role="supervisor", report_facts=[first, second]))
+
+    def test_check_next_plan_after_completion_with_parked_work(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        other = self.assign("org/repo#3", "next", False)
+        self.send("done", **owner, evidence="done")
+        self.assertNotIn("signals", self.send("check", role="controller"))
+        self.send("indicate", **other, status="dependency", evidence="blocked")
+        for role in ("controller", "supervisor"):
+            self.assertEqual(self.send("check", role=role)["signals"], ["check_next_plan"])
+        self.send("pause", decision="hold")
+        self.assertNotIn("signals", self.send("check", role="controller"))
 
     def test_check_refuses_invalid_or_mismatched_profile(self):
         for fields in ({}, {"role": "planner"}, {"role": "controller\nextra"}):
@@ -558,7 +581,7 @@ class QueueTests(unittest.TestCase):
         self.send("settle", **owner, evidence="live", release=release)
         self.send("yield", **owner, evidence="manual acceptance")
         owner.pop("grant")
-        self.send("done", **owner, release=release, evidence="accepted")
+        self.send("done", **owner, request=1, release=release, evidence="accepted")
 
     def test_post_release_acceptance_and_operational_rollback(self):
         owner = self.start()
@@ -653,6 +676,7 @@ class QueueTests(unittest.TestCase):
         completed = full["board"]["workers"][owner["issue"]]
         self.assertEqual(completed["previous_releases"], [first])
         self.assertEqual(completed["release"], second)
+        self.assertEqual(full["board"].pop("observations"), [{"id": owner["claim"], "corrections": 1}])
         self.assertEqual(done, dict(full["board"], workers={
             owner["issue"]: {key: completed[key] for key in ("worker", "claim", "phase")},
         }))
@@ -738,6 +762,85 @@ class QueueTests(unittest.TestCase):
         result = self.send("done", **held, evidence="accepted", release=fixed)
         self.assertEqual(result["workers"][owner["issue"]]["previous_releases"], [first])
         self.assertIsNone(result["slot"])
+
+    def expire_slot(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            state = json.loads(db.execute("SELECT data FROM projects").fetchone()[0])
+            state["slot"]["expires"] = 1
+            db.execute("UPDATE projects SET data=?", (json.dumps(state),))
+
+    def test_recover_deploy_after_pin(self):
+        self.recover_merge(pinned=True)
+
+    def test_recover_deploy_before_pin(self):
+        self.recover_merge(pinned=False)
+
+    def recover_merge(self, pinned):
+        owner = self.start()
+        old, tree, new = "a" * 40, "b" * 40, "c" * 40
+        first = dict(revision=old, deployed=old, verified=True, proof="live", required=["feed"],
+                     receipts=[dict(destination="feed", revision=old, result="SENT", message_id=1)])
+        self.send("settle", **owner, evidence="live", release=first)
+        self.send("yield", **owner, evidence="pilot")
+        owner.pop("grant")
+        scope = dict(operation="merge and fix", target="prod", tree=tree)
+        slot = self.send("reserve", **owner, **scope, request=2, kind="correction",
+                         corrects=old, decision="approved")["slot"]
+        held = dict(**owner, grant=slot["grant"])
+        self.send("begin", **held, **scope)
+        pin = dict(**held, request=2, tree=tree, revision=new, evidence="merged tree matches")
+        if pinned:
+            self.send("pin", **pin)
+        recover = dict(**pin, target="prod", corrects=old, deployment="NOT_DEPLOYED",
+                       operation_state="IDLE", no_deploy_proof="live-old", idle_proof="queue-empty")
+        self.send("recover_deploy", **recover, reject=True)
+        self.expire_slot()
+        self.send("pause", decision="hold")
+        self.send("recover_deploy", **recover, reject=True)
+        self.send("resume", decision="go")
+        before = self.db.read_bytes()
+        for change in (dict(worker="other"), dict(claim="other"), dict(generation=0), dict(tree=old),
+                       dict(grant="other"), dict(request=1), dict(request=True), dict(evidence=""),
+                       dict(revision=old), dict(revision=new[:8]), dict(target="test"), dict(corrects=new),
+                       dict(deployment="UNKNOWN"), dict(operation_state="QUEUED"), dict(idle_proof=""),
+                       dict(no_deploy_proof=""), dict(no_deploy_proof="queue-empty")):
+            self.send("recover_deploy", **dict(recover, **change), reject=True)
+        if pinned:
+            self.send("recover_deploy", **dict(recover, revision="d" * 40), reject=True)
+        self.assertEqual(self.db.read_bytes(), before)
+        recovered = self.send("recover_deploy", **recover)["slot"]
+        self.assertEqual((recovered["operation"], recovered["tree"], recovered["revision"],
+                          recovered["merge_proof"]), ("deploy", tree, new, pin["evidence"]))
+        self.assertTrue(recovered["in_flight"] and recovered["used"])
+        self.assertNotEqual(recovered["grant"], held["grant"])
+        self.send("recover_deploy", **recover, reject=True)
+        self.send("settle", **held, evidence="stale", release=first, reject=True)
+        recover["grant"] = recovered["grant"]
+        self.expire_slot()
+        self.send("recover_deploy", **recover, reject=True)
+        recover.update(no_deploy_proof="live-old-2", idle_proof="queue-empty-2")
+        held["grant"] = self.send("recover_deploy", **recover)["slot"]["grant"]
+        self.expire_slot()
+        self.send("recover_deploy", **dict(recover, **held, no_deploy_proof="live-old",
+                                           idle_proof="queue-empty"), reject=True)
+        recover.update(**held, no_deploy_proof="live-old-3", idle_proof="queue-empty-3")
+        held["grant"] = self.send("recover_deploy", **recover)["slot"]["grant"]
+        self.send("begin", **held, **scope, reject=True)
+        self.send("renew", **held, reject=True)
+        self.send("yield", **held, evidence="early", reject=True)
+        self.send("settle", **held, evidence="early", no_effect_proof="none", reject=True)
+        self.send("settle", **held, evidence="wrong", release=first, reject=True)
+        fixed = dict(first, revision=new, deployed=new, receipts=[])
+        self.send("settle", **held, evidence="deployed", release=fixed)
+        self.expire_slot()
+        self.send("recover_deploy", **dict(recover, grant=held["grant"], no_deploy_proof="next",
+                                          idle_proof="next-2"), reject=True)
+        fixed["receipts"] = [dict(first["receipts"][0], revision=new, message_id=2)]
+        self.send("settle", **held, evidence="sent", release=fixed)
+        result = self.send("done", **held, evidence="accepted", release=fixed)
+        self.assertEqual(result["workers"][owner["issue"]]["previous_releases"], [first])
+        self.assertEqual(self.send("check", role="supervisor")["observations"],
+                         [dict(id=owner["claim"], corrections=1)])
 
     def test_late_decision(self):
         self.enroll()
@@ -877,6 +980,84 @@ class QueueTests(unittest.TestCase):
             db.execute("UPDATE projects SET data=?", (json.dumps(state),))
         self.send("resume", decision="old state", reject=True)
 
+    def test_done_checks_request_even_without_a_release(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        done = dict(**owner, evidence="done")
+        self.send("done", **done, request=1, reject=True)
+        scope = dict(kind="check", target="lab", operation="test")
+        held = self.send("reserve", **owner, request=1, **scope)["slot"]
+        for wrong in (True, 1.0, 2):
+            self.send("done", **done, grant=held["grant"], request=wrong, reject=True)
+        self.send("yield", **owner, grant=held["grant"], evidence="safe")
+        self.send("request", **owner, request=2, **scope)
+        self.send("withdraw", **owner, request=2)
+        for change in ({}, {"request": 1}, {"request": 2.0}, {"request": None}):
+            self.send("done", **done, **change, reject=True)
+        self.send("done", **done, request=2)
+
+    def test_default_short_writes_and_full_override(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        self.send("done", **owner, evidence="private")
+        claim = dict(issue="next", release_required=False)
+        before = self.db.read_bytes()
+        self.send("claim", **claim, full=True, brief=True)
+        self.assertEqual(before, self.db.read_bytes())
+        short = self.send("claim", **claim)
+        self.assertNotIn("private", json.dumps(short))
+        full = self.send("bind", issue="next", worker="next-session",
+                         claim=short["workers"]["next"]["claim"], full=True)
+        self.assertEqual(full, self.send("status")["board"])
+        self.assertEqual(full["workers"][owner["issue"]]["evidence"], "private")
+
+    def test_completion_observations_and_call_repeats(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        facts = dict(paused=False, service_messages=2, manual_interventions=0, accepted=True,
+                     model="custom", difficulty="complex", tokens={"output": 1, "raw": "secret"},
+                     done_at_ms=30, eligible_since_ms=15, started_at_ms=40, id="spoof", raw="secret")
+        completed = []
+        for index in range(4):
+            owner = self.assign(str(index), "worker-" + str(index), False)
+            state = self.send("done", **owner, evidence="done", facts=facts)
+            completed.append(owner["claim"])
+        self.assertNotIn("secret", json.dumps(state))
+        self.assertEqual([row["id"] for row in state["observations"]], completed[-3:])
+        self.assertNotIn("service_messages", json.dumps(self.send("status", brief=True)))
+        self.assertNotIn("observations", self.send("check", role="controller"))
+        check = dict(role="supervisor")
+        first = dict(id="a", paused=False, kind="call", method="GET", target="repo",
+                     revision="sha", inputs="same", justified=True)
+        second = dict(first, id="b", justified=False)
+        clash = dict(first, id=owner["claim"], service_messages=44)
+        rows = self.send("check", **check, report_facts=[first, second, clash])["observations"]
+        self.assertEqual(rows[:-1], [dict(id=claim, service_messages=2, manual_interventions=0,
+                         model="custom", difficulty="complex", tokens={"output": 1},
+                         idle_ms=25, done_to_start_ms=10, eligible_handoff_ms=10)
+                         for claim in completed[1:]])
+        self.assertEqual(rows[-1], dict(id="b", original="a", repeated="call"))
+        for rejected in ([dict(first, accepted=False, service_messages=9), second],
+                         [first, dict(second, accepted=False)]):
+            self.assertEqual(self.send("check", **check, report_facts=rejected)["observations"], rows[:-1])
+        for change in (dict(method="PUT"), dict(target="other"), dict(target=None), dict(justified=True)):
+            self.assertEqual(self.send("check", **check, report_facts=[
+                first, dict(second, **change)])["observations"], rows[:-1])
+        self.send("pause", decision="stop")
+        self.assertNotIn("observations", self.send("check", **check))
+
+    def test_done_does_not_store_free_text_or_rejected_facts(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        for i, facts in enumerate((dict(difficulty="private text", model="private text", accepted=True,
+                                         tokens={"output": 5}), dict(accepted=False, service_messages=2))):
+            owner = self.assign(str(i), f"w{i}", False)
+            state = self.send("done", **owner, evidence="ok", facts=dict(facts, paused=False))
+            self.assertNotIn("private text", json.dumps(state))
+        self.assertNotIn("observations", self.send("check", role="supervisor"))
+
     def test_settings(self):
         defaults = self.send("settings")
         self.assertEqual(defaults["models"], {
@@ -886,7 +1067,7 @@ class QueueTests(unittest.TestCase):
             "supervisor": ["gpt-6.3-astra", "low"],
             "control": ["gpt-6.3-astra", "low"],
             "diagnosis": ["gpt-6.3-astra", "low"],
-            "development": ["gpt-6.2-sol", "medium"],
+            "development": ["gpt-6.3-astra", "medium"],
             "complex": ["gpt-6.3-astra", "high"],
             "mechanical": ["gpt-6.2-sol", "low"],
         })

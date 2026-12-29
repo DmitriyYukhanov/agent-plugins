@@ -5,9 +5,9 @@ description: Plan milestones, backlog and parallel work. In a planner session, a
 
 # Plan
 
-Follow [owner decisions](../../references/protocol.md#owner-decisions) when asking the owner. Never access worker chats or monitor execution. Follow the [planner scope](../../references/protocol.md#planner-scope). Answer operational questions from the tracker, roadmap, PRs, dependencies, received reports and, when needed and authorized, a read-only queue snapshot. Explain what work can run independently. Direct questions that need current operational evidence to the controller.
+Apply [owner decisions](../../references/protocol.md#owner-decisions) and [planner scope](../../references/protocol.md#planner-scope). Never access worker chats or monitor execution. Read only what answers the question from the tracker, roadmap, PRs, dependencies, received reports or an authorized read-only queue snapshot. Explain independent work. Route live operational questions to the controller.
 
-Read the roadmap, board schema, linked repositories and all pages of open issues, draft cards and active PRs. Compare against shipped behavior before suggesting a duplicate, a split or an obsolete task. Group work by independently verifiable outcome. Propose priorities, order, dependencies, acceptance criteria and release boundaries. Use the existing priority scale or propose P0 to P3.
+Only a backlog audit needs the roadmap, board schema, linked repositories and all pages of open issues, draft cards and active PRs. Check shipped behavior before suggesting a duplicate, split or obsolete task. Group by verifiable outcome. Propose priorities on the existing scale or P0 to P3, order, dependencies, acceptance criteria and release limits.
 
 Handle routine planning yourself. When the plan depends on a material architecture decision, such as a service boundary or data ownership, use the host adapter to ask one read-only subagent one focused question. Pass the planner scope and only the permitted sources. Ask for a recommendation, evidence and uncertainties. The subagent does not edit the tracker or repository, start the queue, or assign work. Check its evidence and incorporate the findings yourself. If the required delegation is unavailable, analyze the question yourself and report that independent advice was unavailable.
 
