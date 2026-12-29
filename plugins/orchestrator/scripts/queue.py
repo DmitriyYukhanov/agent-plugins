@@ -1,6 +1,7 @@
 """Local coordination records. The project still enforces access and runs releases."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,7 @@ def field(obj, key):
 def settings(layers):
     config = json.loads((ROOT / "defaults.json").read_text("utf-8"))
     config["models"] = json.loads((ROOT / "adapters/codex.json").read_text("utf-8"))
+    config["models"].pop("delegates", None)
     require(isinstance(layers, list), "Expected global, project and task overrides in order")
     for patch in layers:
         require(isinstance(patch, dict) and patch.keys() <= config.keys(), "Unknown option")
@@ -683,6 +685,39 @@ def queue_indicators(state, now):
     return indicators
 
 
+USAGE_TOKENS = ("cached_input", "uncached_input", "output")
+USAGE_METRICS = (*USAGE_TOKENS, "compactions", "tool_calls", "service_messages")
+
+
+def delegated_usage(facts, saved=None):
+    """Keep only attributed measurements that can be reconciled in a later check."""
+    usage = {"invalid": True}
+    if not isinstance(facts, dict):
+        return usage
+    leader, expected, operations = (facts.get(key) for key in ("leader", "expected", "operations"))
+    if (not identifier(leader) or not isinstance(expected, list) or not all(map(identifier, expected))
+            or len(set(expected)) != len(expected) or leader not in expected or not isinstance(operations, list)):
+        return usage
+    expected = sorted(expected)
+    if saved and (saved.get("leader"), saved.get("expected")) != (leader, expected):
+        return usage
+    measurements = {member: dict(values) for member, values in (saved or {}).get("measurements", {}).items()}
+    conflicts = set((saved or {}).get("conflicts", []))
+    invalid = bool((saved or {}).get("invalid"))
+    for row in operations:
+        if not isinstance(row, dict) or row.get("id") not in expected or row.get("scope") not in ("inclusive", "exclusive"):
+            invalid = True
+            continue
+        if row["scope"] == "inclusive":
+            continue
+        measured = {key: row[key] for key in USAGE_METRICS if type(row.get(key)) is int and row[key] >= 0}
+        prior = measurements.setdefault(row["id"], {})
+        if any(prior[key] != measured[key] for key in prior.keys() & measured.keys()):
+            conflicts.add(row["id"])
+        prior.update(measured)
+    return dict(leader=leader, expected=expected, measurements=measurements, conflicts=sorted(conflicts), invalid=invalid)
+
+
 def report_signals(records):
     if not isinstance(records, list) or len(records) > 3:
         return []
@@ -695,8 +730,11 @@ def report_signals(records):
     observations = []
     for operation, copies in by_id.items():
         record = copies[0]
-        if (record.get("paused") is not False or record.get("accepted", True) is not True
-                or len({json.dumps(copy, sort_keys=True) for copy in copies}) != 1):
+        if record.get("paused") is not False or record.get("accepted", True) is not True:
+            continue
+        if len({json.dumps(copy, sort_keys=True) for copy in copies}) != 1:
+            if any("usage" in copy for copy in copies):
+                observations.append(dict(id=operation, usage={"invalid": True}))
             continue
         result = {}
         kind, revision, inputs = (record.get(key) for key in ("kind", "revision", "inputs"))
@@ -722,7 +760,9 @@ def report_signals(records):
         if record.get("difficulty") in ("mechanical", "diagnosis", "development", "complex"):
             result["difficulty"] = record["difficulty"]
         model, tokens = record.get("model"), record.get("tokens")
-        if (record.get("accepted") is True and identifier(model) and re.fullmatch(r"[\w./:-]+", model)
+        if "usage" in record and record.get("accepted") is True:
+            result["usage"] = delegated_usage(record["usage"])
+        elif (record.get("accepted") is True and identifier(model) and re.fullmatch(r"[\w./:-]+", model)
                 and isinstance(tokens, dict)):
             measured = {key: tokens[key] for key in ("cached_input", "uncached_input", "output")
                         if type(tokens.get(key)) is int and tokens[key] >= 0}
@@ -737,6 +777,17 @@ def supervisor_observations(saved, facts):
     rows = {row["id"]: row for row in saved}
     for row in report_signals(facts):
         previous = rows.get(row["id"], {})
+        usage = row.pop("usage", None)
+        if usage is not None and "usage" in previous:
+            operations = [dict(values, id=member, scope="exclusive")
+                          for member, values in usage.get("measurements", {}).items()]
+            merged = delegated_usage(dict(usage, operations=operations), previous["usage"])
+            merged["invalid"] = merged["invalid"] or usage["invalid"]
+            merged["conflicts"] = sorted(set(merged.get("conflicts", [])) | set(usage.get("conflicts", [])))
+            usage = merged
+        if usage is not None:
+            previous = dict(previous, usage=usage, id=row["id"])
+            rows[row["id"]] = previous
         if any(previous[key] != row[key] for key in previous.keys() & row.keys() - {"tokens"}):
             continue
         if "tokens" in previous and "tokens" in row:
@@ -745,7 +796,33 @@ def supervisor_observations(saved, facts):
                 continue
             row["tokens"] = old | new
         rows[row["id"]] = previous | row
-    return list(rows.values())
+    observations = []
+    for row in rows.values():
+        if "usage" in row:
+            usage = row["usage"]
+            row = {key: value for key, value in row.items() if key not in ("model", "tokens", "usage")}
+            measured = usage.get("measurements", {})
+            expected = usage.get("expected", [])
+            missing = [key for key in expected if not set(USAGE_TOKENS) <= measured.get(key, {}).keys()]
+            complete = bool(expected) and not (missing or usage.get("conflicts") or usage["invalid"])
+            summary = {"complete": complete}
+            if missing:
+                summary["missing"] = missing
+            if usage.get("conflicts"):
+                summary["conflicts"] = usage["conflicts"]
+            if usage["invalid"]:
+                summary["invalid"] = True
+            if complete:
+                summary["totals"] = {key: sum(measured[member][key] for member in expected)
+                                     for key in USAGE_METRICS if all(key in measured[member] for member in expected)}
+            row["usage"] = summary
+        observations.append(row)
+    return observations
+
+
+def active_grant(slot, now):
+    return (slot and slot["expires"] > now and slot["used"] is True and slot["in_flight"] is True
+            and "release" not in slot and not slot.get("pending"))
 
 
 def verify_grant(event, path, host_actor):
@@ -767,18 +844,165 @@ def verify_grant(event, path, host_actor):
     require(not state["paused"] and assignment.get("phase") == "holding"
             and assignment.get("claim") == expected["claim"]
             and assignment.get("worker") == expected["worker"]
-            and slot and slot["in_flight"] is True and slot["used"] is True
-            and expires > int(time.time())
+            and active_grant(slot, int(time.time()))
             and all(slot.get(key) == expected[key] for key in
                     ("issue", "worker", "grant", "operation", "target", "expires")),
             "No matching active grant")
     return expected
 
 
+def worker_context(event, path, host_actor):
+    identity = {key: field(event, key) for key in ("project", "issue", "worker", "claim")}
+    project, session = identity["project"], identity["worker"]
+    configured = profile(event if event["action"] == "worker_view" else {"project": project}, path.parent)
+    state = run({"action": "status", "project": project}, path).get(project)
+    require(state and state.get("schema") == state_schema(state), "Missing or unsupported project state")
+    require(state["roles"] == configured["roles"] and state["source"] == configured["source"], "Profile mismatch")
+    controller = configured["roles"]["controller"]
+    require(host_actor is None or host_actor in (session, controller), "Wrong host session")
+    identity["issue"] = identity["issue"].casefold()
+    worker = state["workers"].get(identity["issue"], {})
+    require(worker.get("worker") == session and worker.get("claim") == identity["claim"], "No matching assignment")
+    slot = state["slot"]
+    owns = slot and slot["worker"] == session and slot["issue"] == identity["issue"]
+    if event["action"] == "message":
+        return format_message(event, identity, state, worker, slot if owns else None, controller, host_actor)
+
+    policy = configured["policy"]
+    digest = hashlib.sha256(json.dumps(policy, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    assignment = {key: value for key, value in worker.items()
+                  if key not in ("claim", "worker", "previous_releases", "resolved_owner_waits", "acceptance_attempt")}
+    result = dict(identity, controller=controller, generation=state["generation"], paused=state["paused"],
+                  decision=state.get("decision"), source=configured["source"], settings=configured["settings"],
+                  assignment=assignment, slot=slot if owns else None, policy_digest=digest)
+    if digest != event.get("policy_digest"):
+        result["policy"] = policy
+    return result
+
+
+def message_facts(facts):
+    require(isinstance(facts, dict), "Invalid completion facts")
+    keys = ("accepted", "paused", "kind", "revision", "inputs", "justified", "method", "target",
+            "eligible_since_ms", "started_at_ms", "done_at_ms", "manual_interventions", "service_messages",
+            "difficulty", "model")
+    result = {key: facts[key] for key in keys if type(facts.get(key)) in (bool, int) or identifier(facts.get(key))}
+    tokens = facts.get("tokens")
+    if isinstance(tokens, dict):
+        result["tokens"] = {key: tokens[key] for key in USAGE_TOKENS if type(tokens.get(key)) is int}
+    if "usage" in facts:
+        usage = facts["usage"]
+        allowed = {}
+        if isinstance(usage, dict):
+            if identifier(usage.get("leader")):
+                allowed["leader"] = usage["leader"]
+            if isinstance(usage.get("expected"), list) and all(map(identifier, usage["expected"])):
+                allowed["expected"] = usage["expected"]
+            if isinstance(usage.get("operations"), list):
+                allowed["operations"] = [
+                    {key: row[key] for key in ("id", "scope", *USAGE_METRICS)
+                     if (identifier(row.get(key)) if key in ("id", "scope") else type(row.get(key)) is int)}
+                    if isinstance(row, dict) else {} for row in usage["operations"]
+                ]
+        result["usage"] = allowed
+    return result
+
+
+def validate_in_flight_message(state, worker, slot, event, now):
+    settlement = {key: event[key] for key in ("issue", "claim", "worker", "actor", "grant", "evidence")
+                  if key in event}
+    if slot["kind"] in ("release", "correction"):
+        settlement.update({key: event[key] for key in ("release", "no_effect_proof") if key in event})
+    else:
+        require("no_effect_proof" not in event and ("release" not in event or
+                (event["action"] == "done" and event["release"] == worker.get("release"))),
+                "Release outside granted scope")
+    # Validate the actual evidence against this snapshot. No queue write or permission follows.
+    transition(state, dict(settlement, action="settle"), now)
+    if not slot["in_flight"]:
+        transition(state, event, now)
+        return
+    require(event["action"] == "yield", "Release delivery still pending")
+    if "owner_wait" in event:
+        wait = event["owner_wait"]
+        require(wait not in worker.get("resolved_owner_waits", ()), "Owner wait already resolved")
+        indicator = worker.get("indicator", {})
+        owner = indicator.get("status") == "owner"
+        if "resolved" in event or (owner and indicator["evidence"] != wait):
+            require(not state["paused"] and owner and event.get("resolved") == indicator["evidence"],
+                    "Stale, paused or missing owner resolution")
+    acceptance_handoff(state, worker, slot, event)
+
+
+def format_message(event, identity, state, worker, slot, controller, host_actor):
+    kinds = {
+        "REQUEST": {"request", "kind", "operation", "target", "authority", "stop_condition",
+                    "step", "corrects", "revision", "tree", "decision"},
+        "GRANT": {"authority", "stop_condition"},
+        "YIELD": {"request", "grant", "evidence", "next_condition", "revision", "criterion_evidence",
+                  "yield_reason", "conditions", "owner_wait", "resolved", "release", "no_effect_proof"},
+        "DONE": {"request", "grant", "evidence", "step", "revision", "criterion_evidence", "release", "resolved",
+                 "no_effect_proof", "facts"},
+    }
+    kind = field(event, "event")
+    require(kind in kinds, "Unsupported message event")
+    require(type(event.get("generation")) is int and event["generation"] == state["generation"], "Read state again")
+    details = event.get("details")
+    require(isinstance(details, dict) and details.keys() <= kinds[kind], "Invalid message details")
+    data = dict(details)
+    for key in data.keys() - {"step", "request", "criterion_evidence", "release", "facts"}:
+        field(data, key)
+    if "release" in data:
+        release = data["release"]
+        require(isinstance(release, dict) and release.keys() <=
+                {"revision", "deployed", "verified", "proof", "required", "skip_reason", "receipts"},
+                "Invalid release evidence")
+        receipts = release.get("receipts", [])
+        require(isinstance(receipts, list) and all(
+            isinstance(item, dict) and item.keys() <=
+            {"destination", "revision", "result", "message_id", "attempt", "reconciliation"}
+            for item in receipts
+        ), "Invalid release receipt")
+    if "facts" in data:
+        data["facts"] = message_facts(data["facts"])
+    now = int(time.time())
+    if kind in ("REQUEST", "GRANT"):
+        field(data, "authority")
+        field(data, "stop_condition")
+    if kind == "YIELD":
+        field(data, "next_condition")
+    if kind == "GRANT":
+        require(host_actor is None or host_actor == controller, "Only the controller can format a grant")
+        require(not state["paused"] and worker["phase"] == "holding" and active_grant(slot, now),
+                "No matching active grant")
+        data.update({key: slot[key] for key in ("grant", "kind", "operation", "target", "expires",
+                                                "corrects", "revision", "tree", "decision") if key in slot})
+        data["request"] = worker["request"]
+    else:
+        if kind in ("YIELD", "DONE") and "request" in worker:
+            require(type(data.get("request")) is int and data["request"] == worker["request"],
+                    "Stale or missing request")
+        proposed = dict(identity, **data, action=kind.casefold(), actor=controller)
+        if kind in ("YIELD", "DONE") and slot and slot["in_flight"]:
+            validate_in_flight_message(state, worker, slot, proposed, now)
+        else:
+            if "step" in data and "handoff" not in worker:
+                require(worker["phase"] == "local"
+                        and (kind == "DONE" or (not state["paused"] and not handoff_waiting(worker)))
+                        and type(data["step"]) is int and data["step"] > worker.get("last_step", 0),
+                        "Stale step or unavailable handoff")
+                # The receiver still registers the verified expect before acting on this callback.
+                proposed.pop("step")
+            transition(state, proposed, now)
+    payload = dict(identity, **data, event=kind, generation=state["generation"])
+    return {"message": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
+
+
 def run(event, path, *, host_actor=None):
     action = field(event, "action")
     if action == "verify_grant":
         return verify_grant(event, path, host_actor)
+    if action in ("worker_view", "message"):
+        return worker_context(event, path, host_actor)
     if action == "profile":
         return profile(event, path.parent)
     if action == "check":
@@ -936,7 +1160,8 @@ if __name__ == "__main__":
         request = json.load(sys.stdin)
         action = request.get("action")
         host_actor = os.getenv("CODEX_THREAD_ID")
-        if action not in ("profile", "status", "acceptance", "settings", "check", "verify_grant"):
+        if action not in ("profile", "status", "acceptance", "settings", "check", "verify_grant",
+                          "worker_view", "message"):
             if host_actor:
                 require(host_actor == field(request, "actor"), "Wrong host session")
         result = run(request, args.db, host_actor=host_actor)
@@ -949,7 +1174,8 @@ if __name__ == "__main__":
                 "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")):
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
-            elif action not in ("profile", "settings", "acceptance", "alert", "verify_grant"):
+            elif action not in ("profile", "settings", "acceptance", "alert", "verify_grant",
+                                "worker_view", "message"):
                 response.update(brief=True, result=brief_state(result))
         print(json.dumps(response))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:

@@ -16,6 +16,7 @@ Audit the roadmap with the plan skill. Default to manual merge and production, o
 - Request the next milestone plan. Ask separately about selecting items and accepting or advancing milestones automatically within the owner's limits.
 - Perform reviews, open PRs, merge and deploy to production. Ask about each separately. An auto-deploying merge requires both merge and production authority.
 - Coordinate through [internal messages](../../references/protocol.md#internal-messaging) and, separately, [share feedback](../../references/protocol.md#feedback-participation) when an existing route qualifies.
+- Use [bounded delegation](../../references/protocol.md#bounded-delegation) only under an applicable owner decision.
 
 On connect or migration, reuse verified decisions within scope. Record feedback consent only in the existing private `control.json` under the [route rules](../../references/protocol.md#feedback-participation). Record other decisions and original owner references in private policy. Reread before updating, preserve prior decisions and verify writes. Checkpoint pending questions without repeating them. Silence grants nothing. Keep holds and required gates.
 
