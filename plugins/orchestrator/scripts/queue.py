@@ -524,8 +524,37 @@ def supervisor_observations(saved, facts):
     return list(rows.values())
 
 
+def verify_grant(event, path, host_actor):
+    expected = {key: field(event, key) for key in
+                ("project", "issue", "worker", "claim", "grant", "operation", "target")}
+    expires = event.get("expires")
+    require(type(expires) is int, "Missing or invalid expiry")
+    expected["expires"] = expires
+    require(host_actor is None or expected["worker"] == host_actor, "Wrong host session")
+
+    project = expected["project"]
+    configured = profile(event, path.parent)
+    state = run({"action": "status", "project": project}, path).get(project)
+    require(state and state.get("schema") == state_schema(state), "Missing or unsupported project state")
+    require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
+            "Profile mismatch")
+    assignment = state["workers"].get(expected["issue"], {})
+    slot = state["slot"]
+    require(not state["paused"] and assignment.get("phase") == "holding"
+            and assignment.get("claim") == expected["claim"]
+            and assignment.get("worker") == expected["worker"]
+            and slot and slot["in_flight"] is True and slot["used"] is True
+            and expires > int(time.time())
+            and all(slot.get(key) == expected[key] for key in
+                    ("issue", "worker", "grant", "operation", "target", "expires")),
+            "No matching active grant")
+    return expected
+
+
 def run(event, path, *, host_actor=None):
     action = field(event, "action")
+    if action == "verify_grant":
+        return verify_grant(event, path, host_actor)
     if action == "profile":
         return profile(event, path.parent)
     if action == "check":
@@ -638,7 +667,7 @@ if __name__ == "__main__":
         request = json.load(sys.stdin)
         action = request.get("action")
         host_actor = os.getenv("CODEX_THREAD_ID")
-        if action not in ("profile", "status", "acceptance", "settings", "check"):
+        if action not in ("profile", "status", "acceptance", "settings", "check", "verify_grant"):
             if host_actor:
                 require(host_actor == field(request, "actor"), "Wrong host session")
         result = run(request, args.db, host_actor=host_actor)
@@ -650,7 +679,7 @@ if __name__ == "__main__":
                 "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")):
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
-            elif action not in ("profile", "settings", "acceptance", "alert"):
+            elif action not in ("profile", "settings", "acceptance", "alert", "verify_grant"):
                 response.update(brief=True, result=brief_state(result))
         print(json.dumps(response))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:

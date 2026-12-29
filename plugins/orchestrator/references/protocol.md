@@ -18,6 +18,14 @@ Run Python 3.10+ with the absolute path to `scripts/queue.py`. Send one JSON obj
 - For each queue mutation include action, project (stable local profile key), actor (actual role session ID for the authorized action) and generation from the latest verified read or successful write. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
 - Verify the loaded plugin version at each handoff. A marketplace refresh alone is insufficient. Keep cached installation paths out of handoffs. If a path disappears, resolve the active root through the host and verify the loaded version, same ledger, authority, grant and lock with read-only checks. Finish ongoing work under its original rules only when compatible. Otherwise retain the grant and reconcile without replaying writes or external actions. On a major or schema change, stop new dispatch until the owner approves migration.
 
+## Before a protected action
+
+Resolve the active plugin root through the host. Run `verify_grant` against the same ledger as a separate read-only invocation. Supply the expected `project`, `issue`, `worker`, `claim`, `grant`, integer `expires`, `operation` and `target` from the confirmed assignment and handoff. The check requires an unpaused project and a matching, unexpired slot that has begun. When the host supplies `CODEX_THREAD_ID`, it must match the worker.
+
+Proceed only after a zero exit and a valid JSON reply from the loaded version whose `result` matches every supplied field except `action`. Independently verify the project's current lock when required, plus the approval, candidate and project gates for the specific action. Run the action separately after those checks pass. The queue check reads a snapshot and cannot reserve the target or take the project's lock.
+
+If the command fails or returns missing or mismatched data, stop before the action. If an upgrade removed the script, resolve the installed root again and repeat the checks. If an action may already have run, check its destination first. Verify an existing effect or leave the grant pending on uncertainty. Repeat a write only when the destination confirms it did not occur and the normal retry and deduplication rules allow it.
+
 ## Internal messaging
 
 Setup offers one optional standing permission for coordination between verified agents in this project. Save the direct answer as one private `Internal messaging: <scope or refusal>; owner decision: <source reference>` entry in existing profile policy. Update the pointer when the owner narrows or revokes the permission.
