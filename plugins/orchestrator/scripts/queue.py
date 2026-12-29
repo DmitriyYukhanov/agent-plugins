@@ -304,10 +304,10 @@ def transition(state, event, now, *, host_actor=None):
         require(not state["paused"] or (resolved and status in ("dependency", "deferred")), "Paused")
         if "resolved" in event or (owner_wait and previous != indicator):
             require(resolved, "Stale or missing owner resolution")
-        require(status != "owner" or indicator["evidence"] != worker.get("last_owner_resolution"),
+        require(status != "owner" or indicator["evidence"] not in worker.get("resolved_owner_waits", ()),
                 "Owner wait already resolved")
         if resolved and previous != indicator:
-            worker["last_owner_resolution"] = previous["evidence"]
+            worker.setdefault("resolved_owner_waits", []).append(previous["evidence"])
             if status != "owner" and worker.get("acceptance_yield_reason") == "owner":
                 worker.pop("acceptance_yield_reason")
         worker["indicator"] = indicator
@@ -418,7 +418,7 @@ def transition(state, event, now, *, host_actor=None):
         else:
             require(not owns or not slot["in_flight"], "Reconcile before handoff")
             if action == "yield" and "owner_wait" in event:
-                require(field(event, "owner_wait") != worker.get("last_owner_resolution"),
+                require(field(event, "owner_wait") not in worker.get("resolved_owner_waits", ()),
                         "Owner wait already resolved. Verify the safe stop before retrying YIELD without that wait")
             worker["evidence"] = field(event, "evidence")
             if owns and slot["kind"] == "correction":
@@ -447,7 +447,7 @@ def transition(state, event, now, *, host_actor=None):
                         state["observations"] = state.get("observations", [])[-2:] + [observation]
                 worker.pop("post_release", None)
                 worker.pop("indicator", None)
-                worker.pop("last_owner_resolution", None)
+                worker.pop("resolved_owner_waits", None)
                 worker["phase"] = "done"
             else:
                 worker["phase"] = "local"
@@ -459,7 +459,7 @@ def transition(state, event, now, *, host_actor=None):
                         require(not state["paused"] and owner and event.get("resolved") == previous["evidence"],
                                 "Stale, paused or missing owner resolution")
                         if question != previous["evidence"]:
-                            worker["last_owner_resolution"] = previous["evidence"]
+                            worker.setdefault("resolved_owner_waits", []).append(previous["evidence"])
                     worker["indicator"] = {"status": "owner", "evidence": question}
                 elif previous.get("status") == "working":
                     worker.pop("indicator")
@@ -681,7 +681,7 @@ def run(event, path, *, host_actor=None):
                     session = worker.get("worker")
                     wait = waits.get(session)
                     if (session in indicators and wait and wait["claim"] == worker["claim"]
-                            and wait["evidence"] != worker.get("last_owner_resolution")):
+                            and wait["evidence"] not in worker.get("resolved_owner_waits", ())):
                         indicators[session] = INDICATOR_MARKS["owner"]
                         if worker.get("indicator") != {"status": "owner", "evidence": wait["evidence"]}:
                             owner_rechecks.append(session)
@@ -781,7 +781,7 @@ def brief_state(state):
             workers[issue] = {key: worker[key] for key in ("worker", "claim", "phase") if key in worker}
         else:
             workers[issue] = {key: value for key, value in worker.items()
-                              if key not in ("previous_releases", "acceptance_attempt")}
+                              if key not in ("previous_releases", "acceptance_attempt", "resolved_owner_waits")}
     brief = dict(state, workers=workers)
     brief.pop("observations", None)
     return brief
