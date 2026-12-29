@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.23.0] - 2026-12-29
+
+### Added
+
+- Track agreed acceptance checks and their evidence for each assignment.
+- Flag missing checks before yielding a shared slot and carry unresolved checks into the next work session.
+- Flag repeated partial acceptance handoffs for supervisor review.
+
+### Fixed
+
+- Clear stale green worker titles when an assignment waits for the owner's decision.
+
 ## [1.22.2] - 2026-12-29
 
 ### Fixed

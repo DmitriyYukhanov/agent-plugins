@@ -114,8 +114,74 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Older writers can close a claim without checking its acceptance plan.
+    if any("acceptance" in w for w in state["workers"].values()):
+        return 4
     # Older writers mistake an in-flight correction for a check and can drop its receipt.
     return 3 if any(w.get("post_release") for w in state["workers"].values()) else 2
+
+
+def record_criteria(worker, event, *, amend=False):
+    plan = worker.get("acceptance", {})
+    revision = field(event, "revision")
+    changed = bool(plan) and plan["revision"] != revision
+    require(not changed or amend, "Acceptance revision mismatch")
+    require(event.get("reset", False) is changed, "Explicit reset required only for a new revision")
+
+    criteria = plan.get("criteria", {})
+    additions = event.get("criteria", {})
+    require(amend or "criteria" not in event, "Update the criteria before handoff")
+    require(isinstance(additions, dict) and all(
+        re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", key) and identifier(label)
+        for key, label in additions.items()
+    ), "Invalid acceptance criteria")
+    require(all(criteria.get(key, label) == label for key, label in additions.items()),
+            "Existing criterion cannot change")
+    merged = criteria | additions
+    require(merged, "Declare acceptance criteria")
+
+    evidence = event.get("criterion_evidence", {})
+    require(isinstance(evidence, dict) and all(map(identifier, evidence.values())),
+            "Invalid criterion evidence")
+    require(evidence.keys() <= merged.keys(), "Unknown criterion")
+    progress = {} if changed else plan.get("evidence", {})
+    progress = progress | evidence
+    missing = sorted(merged.keys() - progress.keys())
+    worker["acceptance"] = dict(revision=revision, criteria=merged,
+                                evidence=progress, missing=missing, complete=not missing)
+    if changed or merged != criteria or not missing:
+        worker.pop("acceptance_attempt", None)
+    if changed or not missing:
+        worker.pop("acceptance_yield_reason", None)
+    return missing
+
+
+def acceptance_handoff(state, worker, slot, event):
+    if "acceptance" not in worker:
+        require(not event.keys() & {"criteria", "criterion_evidence", "reset"},
+                "Declare acceptance criteria first")
+        return
+    missing = record_criteria(worker, event)
+    done = event["action"] == "done"
+    release = worker.get("release") if done else (slot or {}).get("release")
+    if release:
+        require(event["revision"] == release["revision"], "Acceptance revision must match the release")
+    if done or not missing:
+        require(not missing, "Acceptance missing criteria: " + ", ".join(missing))
+        return
+
+    owner_wait = (identifier(event.get("owner_wait")) or
+                  worker.get("indicator", {}).get("status") == "owner")
+    default_reason = "owner" if owner_wait else None
+    reason = event.get("yield_reason", default_reason)
+    require(reason in ("local", "pause", "scope", "dependency") or (reason == "owner" and owner_wait),
+            "Record yield_reason. Acceptance missing criteria: " + ", ".join(missing))
+    conditions = field(event, "conditions") if reason == "local" else None
+    worker["acceptance_yield_reason"] = reason
+    previous = worker.pop("acceptance_attempt", {})
+    if reason == "local" and slot["used"] and not state["paused"] and not owner_wait:
+        scope = [slot["target"], slot["kind"], event["revision"], conditions, state.get("decision_at")]
+        worker["acceptance_attempt"] = dict(scope=scope, repeated=previous.get("scope") == scope)
 
 
 def releases(worker):
@@ -196,6 +262,8 @@ def transition(state, event, now, *, host_actor=None):
         require(type(event.get("release_required")) is bool, "Declare release requirement")
         workers[issue] = {"claim": str(uuid.uuid4()), "phase": "launching",
                           "release_required": event["release_required"]}
+        if "criteria" in event or "criterion_evidence" in event:
+            record_criteria(workers[issue], event, amend=True)
         if action == "adopt":
             workers[issue].update(worker=session, phase="local", evidence=event["evidence"])
             if "release" in event:
@@ -236,7 +304,17 @@ def transition(state, event, now, *, host_actor=None):
         require(not state["paused"] or (resolved and status in ("dependency", "deferred")), "Paused")
         if "resolved" in event or (owner_wait and previous != indicator):
             require(resolved, "Stale or missing owner resolution")
+        require(status != "owner" or indicator["evidence"] not in worker.get("resolved_owner_waits", ()),
+                "Owner wait already resolved")
+        if resolved and previous != indicator:
+            worker.setdefault("resolved_owner_waits", []).append(previous["evidence"])
+            if status != "owner" and worker.get("acceptance_yield_reason") == "owner":
+                worker.pop("acceptance_yield_reason")
         worker["indicator"] = indicator
+        if status != "working":
+            worker.pop("acceptance_attempt", None)
+    elif action == "criteria":
+        record_criteria(worker, event, amend=True)
     elif action == "request":
         require(request > worker.get("request", 0), "Stale request")
         require(not state["paused"] and worker["phase"] == "local", "Request already pending or paused")
@@ -258,6 +336,7 @@ def transition(state, event, now, *, host_actor=None):
             worker["post_release"] = True
         if worker.get("indicator", {}).get("status") == "working":
             worker.pop("indicator")
+        worker.pop("acceptance_yield_reason", None)
         worker.update(phase="waiting", request=request, kind=kind, operation=field(event, "operation"),
                       target=field(event, "target"))
     elif action == "withdraw":
@@ -338,6 +417,9 @@ def transition(state, event, now, *, host_actor=None):
             slot.update(grant=str(uuid.uuid4()), expires=now + 28800, used=False)
         else:
             require(not owns or not slot["in_flight"], "Reconcile before handoff")
+            if action == "yield" and "owner_wait" in event:
+                require(field(event, "owner_wait") not in worker.get("resolved_owner_waits", ()),
+                        "Owner wait already resolved. Verify the safe stop before retrying YIELD without that wait")
             worker["evidence"] = field(event, "evidence")
             if owns and slot["kind"] == "correction":
                 require(action != "done" or "release" in slot, "Correction not verified")
@@ -346,7 +428,9 @@ def transition(state, event, now, *, host_actor=None):
                 worker.pop("correction")
             if owns and "release" in slot:
                 worker["release"] = slot["release"]
+            acceptance_handoff(state, worker, slot if owns else None, event)
             if action == "done":
+                require("owner_wait" not in event, "Cannot finish with an open owner wait")
                 indicator = worker.get("indicator", {})
                 require(indicator.get("status") != "owner" or event.get("resolved") == indicator["evidence"],
                         "Resolve owner wait before finishing")
@@ -363,10 +447,21 @@ def transition(state, event, now, *, host_actor=None):
                         state["observations"] = state.get("observations", [])[-2:] + [observation]
                 worker.pop("post_release", None)
                 worker.pop("indicator", None)
+                worker.pop("resolved_owner_waits", None)
                 worker["phase"] = "done"
             else:
                 worker["phase"] = "local"
-                if worker.get("indicator", {}).get("status") == "working":
+                previous = worker.get("indicator", {})
+                if "owner_wait" in event:
+                    question = event["owner_wait"]
+                    owner = previous.get("status") == "owner"
+                    if "resolved" in event or (owner and previous["evidence"] != question):
+                        require(not state["paused"] and owner and event.get("resolved") == previous["evidence"],
+                                "Stale, paused or missing owner resolution")
+                        if question != previous["evidence"]:
+                            worker.setdefault("resolved_owner_waits", []).append(previous["evidence"])
+                    worker["indicator"] = {"status": "owner", "evidence": question}
+                elif previous.get("status") == "working":
                     worker.pop("indicator")
             if owns:
                 state["slot"] = None
@@ -573,6 +668,25 @@ def run(event, path, *, host_actor=None):
         now = int(time.time())
         indicators = queue_indicators(state, now)
         result["indicators"] = indicators
+        if "owner_waits" in event:
+            waits = event["owner_waits"]
+            require(isinstance(waits, dict) and all(
+                identifier(session) and isinstance(wait, dict) and wait.keys() == {"claim", "evidence"}
+                and identifier(wait["claim"]) and identifier(wait["evidence"])
+                for session, wait in waits.items()), "Invalid observed owner waits")
+            generation = event.get("generation")
+            if state and type(generation) is int and state["generation"] == generation:
+                owner_rechecks = []
+                for worker in state["workers"].values():
+                    session = worker.get("worker")
+                    wait = waits.get(session)
+                    if (session in indicators and wait and wait["claim"] == worker["claim"]
+                            and wait["evidence"] not in worker.get("resolved_owner_waits", ())):
+                        indicators[session] = INDICATOR_MARKS["owner"]
+                        if worker.get("indicator") != {"status": "owner", "evidence": wait["evidence"]}:
+                            owner_rechecks.append(session)
+                if owner_rechecks:
+                    result["owner_rechecks"] = sorted(owner_rechecks)
         if "marks" in event:
             marks = event["marks"]
             require(isinstance(marks, dict) and all(identifier(session) and
@@ -580,12 +694,13 @@ def run(event, path, *, host_actor=None):
                     for session, mark in marks.items()), "Invalid observed marks")
             result["mismatches"] = sorted(session for session, expected in indicators.items()
                                           if expected != "?" and session in marks and marks[session] != expected)
-            if role == "controller" and state:
+            if state:
                 green_rechecks = sorted(
                     worker["worker"] for worker in state["workers"].values()
                     if marks.get(worker.get("worker")) == INDICATOR_MARKS["working"]
                     and (worker["phase"] == "done" or (
-                        worker["phase"] == "local" and indicators[worker["worker"]] == "?"))
+                        worker["phase"] == "local"
+                        and indicators[worker["worker"]] in ("?", INDICATOR_MARKS["working"])))
                 )
                 if green_rechecks:
                     result["green_rechecks"] = green_rechecks
@@ -593,6 +708,13 @@ def run(event, path, *, host_actor=None):
         if signals:
             result["signals"] = signals
         if role == "supervisor" and state and not state["paused"]:
+            repeated = sorted(
+                issue for issue, worker in state["workers"].items()
+                if (attempt := worker.get("acceptance_attempt", {})).get("repeated")
+                and attempt["scope"][-1] == state.get("decision_at")
+            )
+            if repeated:
+                result["repeated_partial_acceptance"] = repeated
             observations = supervisor_observations(state.get("observations", []), event.get("report_facts"))
             if observations:
                 result["observations"] = observations
@@ -659,7 +781,7 @@ def brief_state(state):
             workers[issue] = {key: worker[key] for key in ("worker", "claim", "phase") if key in worker}
         else:
             workers[issue] = {key: value for key, value in worker.items()
-                              if key != "previous_releases"}
+                              if key not in ("previous_releases", "acceptance_attempt", "resolved_owner_waits")}
     brief = dict(state, workers=workers)
     brief.pop("observations", None)
     return brief
@@ -684,7 +806,7 @@ if __name__ == "__main__":
         if action == "check":
             response["brief"] = True
         elif args.brief or (not args.full and action in (
-                "enroll", "pause", "resume", "claim", "adopt", "bind", "transfer", "cancel",
+                "enroll", "pause", "resume", "claim", "adopt", "bind", "transfer", "cancel", "criteria",
                 "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")):
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
