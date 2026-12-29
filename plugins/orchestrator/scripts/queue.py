@@ -986,7 +986,8 @@ def format_message(event, identity, state, worker, slot, controller, host_actor)
             validate_in_flight_message(state, worker, slot, proposed, now)
         else:
             if "step" in data and "handoff" not in worker:
-                require(worker["phase"] == "local" and not state["paused"] and not handoff_waiting(worker)
+                require(worker["phase"] == "local"
+                        and (kind == "DONE" or (not state["paused"] and not handoff_waiting(worker)))
                         and type(data["step"]) is int and data["step"] > worker.get("last_step", 0),
                         "Stale step or unavailable handoff")
                 # The receiver still registers the verified expect before acting on this callback.

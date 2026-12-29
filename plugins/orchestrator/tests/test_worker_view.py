@@ -173,6 +173,24 @@ class WorkerViewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.message("REQUEST", request)
 
+    def test_early_done_can_report_ready_evidence_during_pause_or_wait(self):
+        done = dict(evidence="accepted", revision="sha-1", criterion_evidence={"smoke": "log"}, step=1)
+        request = dict(request=1, operation="verify", kind="check", target="sandbox",
+                       authority="owner-ref", stop_condition="new scope", step=1)
+        self.send("pause", decision="hold", decision_at=2)
+        for reason in ("pause", "dependency"):
+            with self.subTest(reason=reason):
+                if reason == "dependency":
+                    self.send("resume", decision="go", decision_at=3)
+                    self.send("indicate", **self.owner, status="dependency", evidence="wait")
+                before = self.db.read_bytes()
+                self.assertEqual(self.message("DONE", done)["step"], 1)
+                with self.assertRaisesRegex(ValueError, "unavailable handoff"):
+                    self.message("REQUEST", request)
+                with self.assertRaisesRegex(ValueError, "handoff step"):
+                    self.send("done", **self.owner, **done)
+                self.assertEqual(self.db.read_bytes(), before)
+
     def test_in_flight_release_message_carries_proof_and_facts_into_supervisor_check(self):
         self.send("reserve", **self.owner, request=1, kind="release", operation="deploy", target="sandbox")
         grant = self.view()["slot"]["grant"]
