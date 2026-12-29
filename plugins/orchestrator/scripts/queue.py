@@ -13,6 +13,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["version"]
 INDICATOR_MARKS = {"owner": "🔴", "dependency": "🟡", "deferred": "⚪", "working": "🟢"}
+STOPPED_MARK = "🟠"
 
 
 def require(condition, reason):
@@ -114,6 +115,9 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Older writers can close an active handoff without checking its step.
+    if any("handoff" in w for w in state["workers"].values()):
+        return 5
     # Older writers can close a claim without checking its acceptance plan.
     if any("acceptance" in w for w in state["workers"].values()):
         return 4
@@ -217,6 +221,23 @@ def sent_ids(release):
             if r["result"] == "SENT"}
 
 
+def close_handoff(worker, event):
+    handoff = worker.get("handoff")
+    if handoff or "step" in event:
+        step = event.get("step")
+        require(handoff and type(step) is int and step == handoff["step"], "Stale or missing handoff step")
+        del worker["handoff"]
+
+
+def handoff_waiting(worker):
+    return (worker.get("indicator", {}).get("status") in ("owner", "dependency", "deferred")
+            or worker.get("acceptance_yield_reason") in ("owner", "dependency", "scope", "pause"))
+
+
+def handoff_turn(handoff):
+    return handoff.get("recovery_turn") if handoff.get("recovery_attempted") else handoff["turn"]
+
+
 def transition(state, event, now, *, host_actor=None):
     action = field(event, "action")
     actor = field(event, "actor")
@@ -310,11 +331,64 @@ def transition(state, event, now, *, host_actor=None):
             worker.setdefault("resolved_owner_waits", []).append(previous["evidence"])
             if status != "owner" and worker.get("acceptance_yield_reason") == "owner":
                 worker.pop("acceptance_yield_reason")
+            if "handoff" in worker:
+                worker["handoff"]["needs_turn"] = True
+        if "resume_wait" in event:
+            wait = event["resume_wait"]
+            reason = worker.get("acceptance_yield_reason")
+            require(controller and status == "working" and worker["phase"] == "local"
+                    and reason in ("dependency", "scope", "pause") and isinstance(wait, dict)
+                    and type(wait.get("request")) is int
+                    and wait == {"reason": reason, "request": worker.get("request"),
+                                 "evidence": worker.get("evidence")},
+                    "Verify the current acceptance wait as controller")
+            worker.pop("acceptance_yield_reason")
         worker["indicator"] = indicator
         if status != "working":
             worker.pop("acceptance_attempt", None)
     elif action == "criteria":
         record_criteria(worker, event, amend=True)
+    elif action == "expect":
+        step = event.get("step")
+        handoff = worker.get("handoff")
+        turn = field(event, "turn")
+        require(worker["phase"] == "local" and not state["paused"] and not handoff_waiting(worker),
+                "Only unpaused local work without a wait can be expected")
+        require(type(step) is int, "Invalid handoff step")
+        if "supersedes" in event:
+            previous = field(event, "supersedes")
+            require(handoff and step == handoff["step"] and previous == handoff_turn(handoff)
+                    and turn not in (previous, handoff["turn"]) and field(event, "newest_turn") == turn
+                    and field(event, "evidence"), "Verify the replacement handoff turn")
+            key = "recovery_turn" if handoff.get("recovery_attempted") else "turn"
+            handoff[key] = turn
+            handoff.pop("needs_turn", None)
+        else:
+            require(not handoff and step > worker.get("last_step", 0), "Open or stale handoff step")
+            worker.update(handoff=dict(step=step, turn=turn), last_step=step)
+    elif action == "report":
+        require("handoff" in worker, "No open handoff")
+        evidence = field(event, "evidence")
+        close_handoff(worker, event)
+        worker["handoff_result"] = dict(step=event["step"], evidence=evidence)
+    elif action == "recover":
+        handoff = worker.get("handoff")
+        step = event.get("step")
+        require(handoff and type(step) is int and step == handoff["step"]
+                and field(event, "turn") == handoff["turn"], "Stale handoff")
+        if "recovery_turn" in event:
+            turn = field(event, "recovery_turn")
+            require(handoff.get("recovery_attempted") and "recovery_turn" not in handoff
+                    and turn != handoff["turn"], "No unbound recovery attempt")
+            handoff["recovery_turn"] = turn
+        else:
+            require(worker["phase"] == "local" and not state["paused"] and not slot and not handoff_waiting(worker),
+                    "Handoff is paused, waiting, or a slot is occupied")
+            require(not handoff.get("needs_turn") and event.get("status") == "idle"
+                    and field(event, "newest_turn") == handoff["turn"], "Verify the latest session turn is idle")
+            require(not handoff.get("recovery_attempted"), "Recovery already attempted")
+            worker["recovery_evidence"] = dict(step=step, evidence=field(event, "evidence"))
+            handoff["recovery_attempted"] = True
     elif action == "request":
         require(request > worker.get("request", 0), "Stale request")
         require(not state["paused"] and worker["phase"] == "local", "Request already pending or paused")
@@ -332,6 +406,7 @@ def transition(state, event, now, *, host_actor=None):
                                     "decision": field(event, "decision")}
         elif kind == "release":
             require("release" not in worker, "Already deployed")
+        close_handoff(worker, event)
         if "release" in worker:
             worker["post_release"] = True
         if worker.get("indicator", {}).get("status") == "working":
@@ -448,6 +523,7 @@ def transition(state, event, now, *, host_actor=None):
                 worker.pop("post_release", None)
                 worker.pop("indicator", None)
                 worker.pop("resolved_owner_waits", None)
+                close_handoff(worker, event)
                 worker["phase"] = "done"
             else:
                 worker["phase"] = "local"
@@ -510,6 +586,47 @@ def claim_alert(db, event, roles):
         change = db.execute("INSERT OR IGNORE INTO alerts VALUES (?,?,?)", (*key, turn))
     owner = db.execute("SELECT turn FROM alerts WHERE project=? AND incident=?", key).fetchone()
     return {"notify": change.rowcount == 1, "turn": owner[0] if owner else None}
+
+
+def check_handoffs(state, event, result, indicators):
+    observations = event.get("handoff_observations", {})
+    require(isinstance(observations, dict) and all(
+        identifier(session) and isinstance(item, dict) and type(item.get("step")) is int
+        and item["step"] > 0 and identifier(item.get("turn")) and identifier(item.get("evidence"))
+        and identifier(item.get("newest_turn"))
+        and item.get("status") in ("idle", "active", "unknown")
+        for session, item in observations.items()
+    ), "Invalid observed handoff")
+    if not state:
+        return
+    generation = event.get("generation")
+    fresh = type(generation) is int and generation == state["generation"]
+    rechecks, missing, escalations = {}, [], []
+    for worker in state["workers"].values():
+        handoff = worker.get("handoff")
+        if not handoff:
+            continue
+        session = worker["worker"]
+        attempted = handoff.get("recovery_attempted", False)
+        turn = handoff_turn(handoff)
+        rechecks[session] = dict(step=handoff["step"], turn=turn)
+        if attempted:
+            rechecks[session]["recovery_attempted"] = True
+        if handoff.get("needs_turn"):
+            rechecks[session]["needs_turn"] = True
+        seen = observations.get(session, {})
+        if (fresh and not state["paused"] and not handoff_waiting(worker) and not handoff.get("needs_turn")
+                and seen.get("status") == "idle" and seen["step"] == handoff["step"]
+                and seen["turn"] == seen["newest_turn"] == turn
+                and indicators[session] in ("?", INDICATOR_MARKS["working"])):
+            (escalations if attempted else missing).append(session)
+            indicators[session] = STOPPED_MARK
+    if rechecks:
+        result["handoff_rechecks"] = rechecks
+    if missing:
+        result["missing_handoff_results"] = sorted(missing)
+    if escalations:
+        result["handoff_escalations"] = sorted(escalations)
 
 
 def queue_signals(state, now):
@@ -687,14 +804,23 @@ def run(event, path, *, host_actor=None):
                             owner_rechecks.append(session)
                 if owner_rechecks:
                     result["owner_rechecks"] = sorted(owner_rechecks)
+        check_handoffs(state, event, result, indicators)
         if "marks" in event:
             marks = event["marks"]
             require(isinstance(marks, dict) and all(identifier(session) and
-                    (mark == "" or mark in INDICATOR_MARKS.values())
+                    (mark in ("", STOPPED_MARK) or mark in INDICATOR_MARKS.values())
                     for session, mark in marks.items()), "Invalid observed marks")
             result["mismatches"] = sorted(session for session, expected in indicators.items()
                                           if expected != "?" and session in marks and marks[session] != expected)
             if state:
+                handoff_mark_rechecks = sorted(
+                    worker["worker"] for worker in state["workers"].values()
+                    if "last_step" in worker and not handoff_waiting(worker)
+                    and indicators.get(worker["worker"]) in (None, "?", INDICATOR_MARKS["working"])
+                    and marks.get(worker["worker"]) == STOPPED_MARK
+                )
+                if handoff_mark_rechecks:
+                    result["handoff_mark_rechecks"] = handoff_mark_rechecks
                 green_rechecks = sorted(
                     worker["worker"] for worker in state["workers"].values()
                     if marks.get(worker.get("worker")) == INDICATOR_MARKS["working"]
@@ -807,6 +933,7 @@ if __name__ == "__main__":
             response["brief"] = True
         elif args.brief or (not args.full and action in (
                 "enroll", "pause", "resume", "claim", "adopt", "bind", "transfer", "cancel", "criteria",
+                "expect", "report", "recover",
                 "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")):
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.24.0] - 2026-12-29
+
+### Added
+
+- Track expected results for local handoffs and allow one verified recovery when a worker stops without reporting back.
+
+### Fixed
+
+- Distinguish an interrupted worker from a worker waiting for the owner and show green only during verified work.
+
 ## [1.23.0] - 2026-12-29
 
 ### Added

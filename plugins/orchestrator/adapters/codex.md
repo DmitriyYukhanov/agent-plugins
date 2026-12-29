@@ -53,9 +53,15 @@ Start task chats with plain titles and apply a managed prefix only after confirm
 
 Read back the result by ID and record the confirmed transition or cleanup in the existing checkpoint. After uncertainty, read back before acting again. Keep the question visible in the ordinary reply if the host cannot verify the mark. When the expected title already matches, keep the existing record without a rename or a wake.
 
-On an existing controller or supervisor check, pass only prefixes whose ownership is known to the role. Use any title and activity metadata already available to review `green_rechecks`. For a callback received while the worker is still active, keep the pending review by thread ID and claim. Revisit it on the next existing check. Preserve green when activity is unknown, the worker is active, or the grant is current. Confirm idle and the end of the relevant work before clearing it. A read-only check can report the result.
+On an existing controller or supervisor check, pass only prefixes whose ownership is known to the role. Use any title and activity metadata already available to review `green_rechecks`. For a callback received while the worker is still active, keep the pending review by thread ID and claim. Revisit it on the next existing check. Keep green for verified active work and defer an uncertain title change. On verified session idle, clear owned stale green even if a grant is current. Use `handoff_mark_rechecks` only for orange. Clear or replace your own orange after a result, DONE, or a changed step when current evidence supports the change. A read-only check can report the result.
 
 Pass `owner_waits` only when available turn evidence confirms a required question is still unanswered in the bound worker chat. Use the current claim and the generation associated with the observation. Treat `owner_rechecks` as pending even when the title already starts with red. Before recording red, the controller verifies the current question and checks for a newer answer, cancellation or assignment. Keep ambiguous cases pending for the normal check. Read the current title before renaming and verify the result by ID.
+
+## Optional Stop hook
+
+Codex offers the bundled hook for review. Trust it only on a host where the configured command can run. On Windows, use a PowerShell command-hook runner that launches its own shell without a visible console. Set `ORCHESTRATOR_STOP_PYTHONW` in the Codex process environment to the absolute path of a trusted local `pythonw.exe`. Leave it unset to skip the Windows check. On POSIX, the hook uses `python3` from the host's PATH and resolves the script from `PLUGIN_ROOT`. No scheduler is needed. See [Codex hooks](https://learn.chatgpt.com/docs/hooks).
+
+The hook reads the local ledger. It can ask for one continuation of the exact turn registered for a pending local handoff. Pauses, waits, held slots, completed callbacks and recovery turns use the ordinary controller reconciliation. On continuation, verify the assignment and delivery. Send an internal result only when the original assignment already permits it and available evidence confirms it was never sent. If delivery is uncertain or unavailable, checkpoint the result and reason locally. Keep existing questions open and preserve the original authorization.
 
 ## Heartbeat writes
 
