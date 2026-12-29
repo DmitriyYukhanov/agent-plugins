@@ -53,6 +53,10 @@ Start task chats with plain titles and apply a managed prefix only after confirm
 
 Read back the result by ID and record the confirmed transition or cleanup in the existing checkpoint. After uncertainty, read back before acting again. Keep the question visible in the ordinary reply if the host cannot verify the mark. When the expected title already matches, keep the existing record without a rename or a wake.
 
+On an existing controller or supervisor check, pass only prefixes whose ownership is known to the role. Use any title and activity metadata already available to review `green_rechecks`. For a callback received while the worker is still active, keep the pending review by thread ID and claim. Revisit it on the next existing check. Preserve green when activity is unknown, the worker is active, or the grant is current. Confirm idle and the end of the relevant work before clearing it. A read-only check can report the result.
+
+Pass `owner_waits` only when available turn evidence confirms a required question is still unanswered in the bound worker chat. Use the current claim and the generation associated with the observation. Treat `owner_rechecks` as pending even when the title already starts with red. Before recording red, the controller verifies the current question and checks for a newer answer, cancellation or assignment. Keep ambiguous cases pending for the normal check. Read the current title before renaming and verify the result by ID.
+
 ## Heartbeat writes
 
 Before writing with `automation_update`, verify that the calling chat ID is the exact ID of the owning role. Create paused, edit, pause, resume or restore a heartbeat only inside that chat. Codex can bind a write to its calling chat even when `targetThreadId` names another chat.

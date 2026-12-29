@@ -163,7 +163,7 @@ class QueueTests(unittest.TestCase):
 
         self.send("indicate", **owner, status="working", evidence="local-work")
         self.send("indicate", **complete, status="owner", evidence="owner-question")
-        self.assertNotIn("green_rechecks", self.send("check", **check))
+        self.assertEqual(self.send("check", **check).get("green_rechecks"), ["z-worker"])
         scope = {"operation": "verify", "target": "lab"}
         self.send("request", **owner, kind="check", **scope)
         waiting = self.send("check", **check)
@@ -185,14 +185,173 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(first.get("green_rechecks"), ["a-worker", "z-worker"])
         self.assertEqual(self.send("check", **check), first)
         self.assertEqual(self.db.read_bytes(), before)
-        self.assertNotIn("green_rechecks", self.send("check", role="supervisor", marks=marks))
+        self.assertEqual(self.send("check", role="supervisor", marks=marks)["green_rechecks"],
+                         ["a-worker", "z-worker"])
 
-        # Active work or a verified wait can replace the unclassified local state.
-        for status in ("working", "dependency", "deferred", "owner"):
+        # A recorded wait supersedes the stale-green recheck.
+        for status in ("dependency", "deferred", "owner"):
             self.send("indicate", **owner, status=status, evidence="new-activity")
             self.assertNotIn("green_rechecks", self.send("check", role="controller", marks={
                 "z-worker": green, "a-worker": "", "unbound": green,
             }))
+
+    def test_yield_records_owner_wait_atomically_and_validates_replacement(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        scope = dict(kind="check", operation="verify", target="lab")
+        self.send("indicate", **worker, status="working", evidence="local-work")
+        self.send("request", **worker, **scope)
+        grant = self.send("grant", **worker)["slot"]["grant"]
+        event = dict(worker, grant=grant, evidence="handoff", owner_wait="question-1")
+        before = self.send("status")
+        for invalid in ({"generation": 0}, {"actor": "watch"}, {"claim": "old"}, {"worker": "other"},
+                        {"grant": "old"}, {"owner_wait": ""}, {"resolved": "old"}):
+            with self.subTest(invalid=invalid):
+                self.send("yield", **(event | invalid), reject=True)
+        self.assertEqual(self.send("status"), before)
+
+        result = self.send("yield", **event)
+        self.assertIsNone(result["slot"])
+        self.assertEqual(result["workers"][worker["issue"]]["indicator"],
+                         {"status": "owner", "evidence": "question-1"})
+        self.assertEqual(self.send("check", role="controller")["indicators"], {"work": "🔴"})
+
+        self.send("request", **worker, request=2, **scope)
+        grant = self.send("grant", **worker, request=2)["slot"]["grant"]
+        next_question = dict(event, grant=grant, owner_wait="question-2")
+        before = self.send("status")
+        self.send("yield", **next_question, reject=True)
+        self.send("yield", **next_question, resolved="old", reject=True)
+        self.assertEqual(self.send("status"), before)
+        result = self.send("yield", **next_question, resolved="question-1")
+        self.assertIsNone(result["slot"])
+        self.assertEqual(result["workers"][worker["issue"]]["indicator"],
+                         {"status": "owner", "evidence": "question-2"})
+        old_wait = {"work": {"claim": worker["claim"], "evidence": "question-1"}}
+        self.assertNotIn("owner_rechecks", self.send("check", role="controller", owner_waits=old_wait,
+                                                   generation=self.generation))
+        self.send("done", **worker, request=2, evidence="done", resolved="question-1", reject=True)
+        current = {"status": "owner", "evidence": "question-2"}
+        for request, pause, owner in ((3, True, {"owner_wait": "question-2"}), (4, False, {})):
+            self.send("request", **worker, request=request, **scope)
+            grant = self.send("grant", **worker, request=request)["slot"]["grant"]
+            if pause:
+                self.send("pause", decision="hold")
+                self.send("yield", **worker, grant=grant, evidence="handoff", owner_wait="question-3",
+                          resolved="question-2", reject=True)
+            result = self.send("yield", **worker, grant=grant, evidence="handoff", **owner)
+            self.assertEqual(result["paused"], pause)
+            self.assertEqual(result["workers"][worker["issue"]]["indicator"], current)
+            if pause:
+                self.send("resume", decision="go")
+
+    def test_done_cannot_record_a_new_owner_wait(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        before = self.send("status")
+        self.send("done", **worker, evidence="handoff", owner_wait="question", reject=True)
+        self.assertEqual(self.send("status"), before)
+
+    def test_resolved_owner_wait_rejects_replayed_yield_and_allows_new_question(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        revision = "candidate"
+        issue = "org/repo#2"
+        claimed = self.send("claim", issue=issue, release_required=False, revision=revision,
+                            criteria={"smoke": "Run smoke"})
+        worker = dict(issue=issue, worker="work", claim=claimed["workers"][issue]["claim"])
+        self.send("bind", **worker)
+
+        scope = dict(kind="check", operation="verify", target="lab")
+        self.send("request", **worker, **scope)
+        first = self.send("grant", **worker)["slot"]["grant"]
+        event = dict(worker, revision=revision, grant=first, evidence="handoff")
+        self.send("yield", **event, owner_wait="first-question")
+        closed = self.send("indicate", **worker, status="working", evidence="answer",
+                           resolved="first-question")
+
+        self.send("request", **worker, request=2, **scope)
+        grant = self.send("grant", **worker, request=2)["slot"]["grant"]
+        late = dict(event, grant=grant)
+        before = self.send("status")
+        refusal = self.send("yield", **late, owner_wait="first-question", reject=True)
+        self.assertIn("already resolved", refusal)
+        self.assertNotIn("acceptance_yield_reason", closed["workers"][issue])
+        self.assertIn("yield_reason", self.send("yield", **late, reject=True))
+        self.assertEqual(self.send("status"), before)
+        self.send("yield", **late, yield_reason="dependency")
+
+        self.send("request", **worker, request=3, **scope)
+        grant = self.send("grant", **worker, request=3)["slot"]["grant"]
+        current = self.send("yield", **dict(event, grant=grant), owner_wait="second-question")
+        self.assertEqual(current["workers"][issue]["indicator"], {"status": "owner", "evidence": "second-question"})
+
+    def test_resolved_owner_wait_rejects_replayed_indicate_and_check_observations(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        question = dict(worker, status="owner", evidence="first-question")
+        self.send("indicate", **question)
+        self.send("indicate", **dict(question, evidence="second-question"), resolved="first-question")
+        previous = {"work": {"claim": worker["claim"], "evidence": "first-question"}}
+        before = self.send("status")
+        self.send("indicate", **question, resolved="second-question", reject=True)
+        current = self.send("check", role="supervisor", generation=self.generation, owner_waits=previous)
+        self.assertNotIn("owner_rechecks", current)
+        self.assertEqual(self.send("status"), before)
+
+        self.send("indicate", **worker, status="working", evidence="answer", resolved="second-question")
+        closed = {"work": {"claim": worker["claim"], "evidence": "second-question"}}
+        current = self.send("check", role="controller", generation=self.generation, owner_waits=closed)
+        self.assertEqual(current["indicators"], {"work": "🟢"})
+        self.assertNotIn("owner_rechecks", current)
+        self.send("indicate", **dict(question, evidence="second-question"), reject=True)
+        self.send("indicate", **dict(question, evidence="third-question"))
+
+    def test_check_current_owner_wait_observation_overrides_working_and_grant(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        done = self.assign("org/repo#3", "done", release=False)
+        self.send("done", **done, evidence="finished")
+        self.send("indicate", **worker, status="working", evidence="local-work")
+        observation = dict(claim=worker["claim"], evidence="question-1")
+        waits = {"work": observation, "done": dict(claim=done["claim"], evidence="old"),
+                 "foreign": observation}
+
+        for granted in (False, True):
+            if granted:
+                self.send("request", **worker, kind="check", operation="verify", target="lab")
+                self.send("grant", **worker)
+            before = self.db.read_bytes()
+            for role in ("controller", "supervisor"):
+                with self.subTest(granted=granted, role=role):
+                    check = dict(role=role, owner_waits=waits, generation=self.generation)
+                    result = self.send("check", **check, marks={"work": "🟢"})
+                    self.assertEqual(result["indicators"], {"work": "🔴"})
+                    self.assertEqual(result["mismatches"], ["work"])
+                    self.assertNotIn("green_rechecks", result)
+                    already_red = self.send("check", **check, marks={"work": "🔴"})
+                    self.assertEqual(already_red["mismatches"], [])
+                    self.assertEqual(already_red["owner_rechecks"], ["work"])
+                    for stale in (dict(generation=0), dict(owner_waits={"work": dict(observation, claim="old")})):
+                        ignored = self.send("check", **(check | stale))
+                        self.assertEqual(ignored["indicators"], {"work": "🟢"})
+                        self.assertNotIn("owner_rechecks", ignored)
+            self.assertEqual(self.db.read_bytes(), before)
+
+        self.send("indicate", **worker, status="owner", evidence="question-1")
+        check = dict(role="controller", generation=self.generation, owner_waits=waits)
+        self.assertNotIn("owner_rechecks", self.send("check", **check))
+        for invalid in ([], {"work": {"evidence": "question-1"}}, {"work": dict(observation, evidence="")}):
+            self.send("check", **(check | {"owner_waits": invalid}), reject=True)
+        conflict = self.send("check", **(check | {"owner_waits": {"work": dict(observation, evidence="other")}}))
+        self.assertEqual(conflict["owner_rechecks"], ["work"])
+        self.assertEqual(conflict["state"]["workers"][worker["issue"]]["indicator"]["evidence"], "question-1")
+        self.send("indicate", **worker, status="working", evidence="answer", resolved="question-1")
+        self.assertEqual(self.send("check", **check)["indicators"], {"work": "🟢"})
 
 
     def test_worker_updates_own_indicator_and_reconciles_exact_answer(self):
@@ -216,6 +375,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.send("check", role="controller")["indicators"][actor], "🟢")
         self.assertEqual(after["workers"][worker["issue"]].pop("indicator"),
                          {"status": "working", "evidence": "answer-2"})
+        self.assertEqual(after["workers"][worker["issue"]].pop("last_owner_resolution"), "question-2")
         self.assertEqual(dict(after, generation=before["generation"], updated=before["updated"]), before)
         self.assertIn("owner resolution", self.send("indicate", **resolution, reject=True))
 
@@ -294,7 +454,8 @@ class QueueTests(unittest.TestCase):
                 self.assertIsNone(state["slot"])
                 issue = worker["issue"]
                 self.assertEqual(state["workers"][issue], paused["workers"][issue] |
-                                 {"indicator": {"status": status, "evidence": "remaining-gate"}})
+                                 {"indicator": {"status": status, "evidence": "remaining-gate"},
+                                  "last_owner_resolution": "question"})
                 self.assertEqual(self.send("check", role="controller")["indicators"][worker["worker"]], mark)
                 self.send("indicate", **indicate, resolved="question", reject=True)
                 self.assertIn("Receipt", self.send("done", **done, reject=True))
