@@ -272,7 +272,7 @@ test_headless_state_lives_in_marked_comments_on_the_issue() {
   hl=$(cat "$(references_dir)/headless.md") || fail "R/headless.md missing"
   [ -n "$hl" ] || fail "R/headless.md came back empty; this check would be vacuous"
   assert_contains "$hl" '<!-- issue-to-pr state=waiting step=3 tier=standard pr=12 head=<sha> issue-read=<id> pr-read=<id> -->' \
-    "the state marker's exact grammar is what agent-dispatch parses"
+    "the state marker's exact grammar stays compatible with existing headless records"
   assert_contains "$hl" 'ends with one marker line' "every posted comment must say its marker is the last line"
   assert_contains "$hl" 'a missing cursor counts as 0' "an absent issue-read/pr-read cursor must be pinned to 0"
   assert_contains "$hl" '--add-label agent:running --remove-label agent,agent:waiting,agent:review,agent:failed' \
@@ -309,4 +309,22 @@ test_headless_done_follows_verified_completion_and_allows_a_fresh_owner_queue() 
   assert_contains "$hl" 'strictly later than completion' "a reopened issue needs fresh owner authorization"
   assert_contains "$hl" 'Without `done`, completion is unproven' "missing worktree is not a completion receipt"
   assert_contains "$hl" 'ignoring the completed cycle' "a new queue must not resume its old merged PR"
+}
+
+test_diagnosis_and_state_checks_stay_in_the_workflow() {
+  local design build review
+  design=$(skill_step Design | tr '\n' ' ')
+  build=$(skill_step Build | tr '\n' ' ')
+  review=$(skill_step Review | tr '\n' ' ')
+  assert_contains "$design" 'separate symptoms from suspected causes'
+  assert_contains "$design" 'disprove'
+  assert_contains "$design" 'unsafe or unavailable'
+  assert_contains "$design" 'operating cost'
+  assert_contains "$design" 'routine copy edits'
+  assert_contains "$build" 'two attempts'
+  assert_contains "$build" 'no new evidence'
+  assert_contains "$build" 'required checks'
+  assert_contains "$build" 'real writer'
+  assert_contains "$build" 'closest safe check'
+  assert_contains "$review" 'untested assumption'
 }

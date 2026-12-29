@@ -5,13 +5,18 @@ All notable changes to the **seo-pulse** plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.10.0] - 2026-11-11
+## [1.10.0] - 2026-12-30
 
 ### Added
 - Measure brand mentions and citations in saved AI answers and report coverage gaps.
 
 ### Changed
 - Shorten the quick start and list what each feature delivers.
+
+## [1.9.2] - 2026-12-26
+
+### Changed
+- Clarify that the technical audit runs locally and leaves GitHub, indexing, and repairs untouched.
 
 ## [1.9.1] - 2026-11-09
 

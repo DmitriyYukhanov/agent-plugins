@@ -1,0 +1,44 @@
+{
+  "planner": [
+    "gpt-6.3-astra",
+    "medium"
+  ],
+  "architecture_advisor": [
+    "gpt-6.3-astra",
+    "high"
+  ],
+  "controller": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "supervisor": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "control": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "diagnosis": [
+    "gpt-6.3-astra",
+    "low"
+  ],
+  "development": [
+    "gpt-6.3-astra",
+    "medium"
+  ],
+  "complex": [
+    "gpt-6.3-astra",
+    "high"
+  ],
+  "mechanical": [
+    "gpt-6.2-sol",
+    "low"
+  ],
+  "delegates": {
+    "research": ["gpt-6.2-sol", "low"],
+    "code": ["gpt-6.2-sol", "medium"],
+    "diagnosis": ["gpt-6.3-astra", "medium"],
+    "architecture": ["gpt-6.3-astra", "high"]
+  }
+}

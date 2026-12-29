@@ -53,9 +53,13 @@ Read, export and manage chats through a separate Telethon session. You supply th
 - List and create forum topics, and send posts or checklists into a selected topic
 - Include local transcripts of voice messages and video notes automatically in exports
 - Create a group, send, edit and pin posts, and set the group photo
+- Use custom emoji with Markdown in sent, scheduled and edited messages
+- Save a synced draft for manual sending without replacing existing text unless you approve it
 - Post a native checklist that members can tick (sending one needs Telegram Premium)
 
 Writes require your authorization for the account, destination and content. Existing authorization covers those exact details. Export summaries report pagination skips and transcription failures; report an incomplete result when either occurs. Other attachments appear as media markers, so this is a text export rather than a full media archive.
+
+Messages written or relayed by an agent identify it as the account owner's agent in a natural opening or signature. The name and language come from context. Your requested form of address takes priority; otherwise formal address is the default unless the conversation already uses informal address. Attribution is part of the draft you approve; the sender does not add it after approval or resend a message to add a signature.
 
 Requires Python 3.12 and your own API credentials. Reuse an application you own or obtain a pair through [Telegram's development tools](https://core.telegram.org/api/obtaining_api_id). One pair can serve several accounts, each with its own login. API credentials identify the application and do not grant access to an account without that login. If registration is rejected, setup stops; there is no shared-key or browser fallback.
 

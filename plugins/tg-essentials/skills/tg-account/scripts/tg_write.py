@@ -1,13 +1,14 @@
-"""Write to Telegram as a configured account: groups, topics, messages, checklists, pins, photos.
+"""Write to Telegram as a configured account: drafts, groups, topics, messages, checklists, pins, photos.
 
-Every call acts as the account owner and is seen by everyone in the chat. Show the owner
-the exact target and text and get a yes before running it.
+Every call acts as the account owner. Get authorization for the exact target and content.
+Drafts stay private to the account; saving one does not authorize sending it.
 
 Usage:
   tg_write.py group TITLE MEMBER [MEMBER ...]   create a basic group, print its id
   tg_write.py topic CHAT TITLE --account ID --operation FILE  create a forum topic, print root ID
   tg_write.py send CHAT FILE [--pin] [--topic ID]  send FILE (UTF-8, Markdown), print message id
   tg_write.py send CHAT FILE --account ID --schedule-at ISO --operation FILE  queue a message
+  tg_write.py draft CHAT FILE --account ID [--replace]  save a private draft, never send
   tg_write.py edit CHAT MSG_ID FILE             replace the text of your own message
   tg_write.py todo CHAT FILE [--pin] [--topic ID]  send a native checklist (needs Telegram Premium)
   tg_write.py photo CHAT IMAGE                  set the group or channel photo
@@ -32,6 +33,22 @@ from tgsess import accounts, client_for, name, open_chat, peer, warm, session_lo
 
 def read(path):
     return pathlib.Path(path).read_text(encoding="utf-8").strip()
+
+
+def parse_message(text: str) -> tuple[str, list[types.TypeMessageEntity]]:
+    """Convert custom emoji links after Markdown calculates UTF-16 offsets."""
+    message, entities = markdown.parse(text)
+    prefix = "tg://emoji?id="
+    for index, entity in enumerate(entities):
+        if not isinstance(entity, types.MessageEntityTextUrl) or not entity.url.startswith(prefix):
+            continue
+        value = entity.url.removeprefix(prefix)
+        if not (value.isascii() and value.isdecimal() and len(value) <= 19 and 0 < int(value) < 2**63):
+            raise ValueError("custom emoji document ID must be a positive signed 64-bit integer")
+        entities[index] = types.MessageEntityCustomEmoji(
+            offset=entity.offset, length=entity.length, document_id=int(value)
+        )
+    return message, entities
 
 
 def twe(text):
@@ -114,7 +131,8 @@ async def group():
 
 
 async def in_chat(act):
-    c, ent, acc = await open_chat(a.chat, a.account)
+    options = {"auto_reconnect": False} if act is draft else {}
+    c, ent, acc = await open_chat(a.chat, a.account, **options)
     try:
         # The resolved target, so a wrong id shows up in the output, not only in the chat.
         print(f"account={acc} chat={name(ent)!r} ({ent.id})", flush=True)
@@ -135,7 +153,10 @@ async def send(c, ent):
     if getattr(a, "schedule_at", None) is not None:
         await scheduled_send(c, ent)
         return
-    m = await c.send_message(ent, read(a.file), link_preview=False, reply_to=None if a.topic == 1 else a.topic)
+    m = await c.send_message(
+        ent, read(a.file), parse_mode=parse_message, link_preview=False,
+        reply_to=None if a.topic == 1 else a.topic,
+    )
     print(f"message={m.id}", flush=True)  # before the pin: a failed pin must not invite a duplicate send
     if a.pin:
         await c.pin_message(ent, m, notify=False)
@@ -150,7 +171,7 @@ async def scheduled_send(c, ent) -> None:
     if me is None or me.id != int(a.account) or me.bot:
         sys.exit("scheduling requires the explicitly selected user account")
     text = read(a.file)
-    message, entities = markdown.parse(text)
+    message, entities = parse_message(text)
     if not message.strip():
         sys.exit("scheduled message must contain text")
     binding = {"account": me.id, "chat": utils.get_peer_id(ent), "topic": a.topic,
@@ -221,8 +242,68 @@ async def scheduled_send(c, ent) -> None:
 
 
 async def edit(c, ent):
-    m = await c.edit_message(ent, a.msg_id, read(a.file), link_preview=False)
+    m = await c.edit_message(ent, a.msg_id, read(a.file), parse_mode=parse_message, link_preview=False)
     print(f"message={m.id} edited")
+
+
+def draft_content(value):
+    if value is None or isinstance(value, types.DraftMessageEmpty):
+        return {}
+    if not isinstance(value, types.DraftMessage):
+        raise ValueError("unrecognized draft state")
+    return {k: v for k, v in value.to_dict().items() if k not in ("_", "date") and v}
+
+
+async def current_draft(c, target, target_id):
+    result = await c(functions.messages.GetPeerDialogsRequest([types.InputDialogPeer(target)]))
+    dialogs = [d for d in result.dialogs if isinstance(d, types.Dialog)
+               and utils.get_peer_id(d.peer) == target_id]
+    if len(dialogs) != 1:
+        raise ValueError("cannot confirm the target dialog")
+    return draft_content(dialogs[0].draft)
+
+
+async def draft(c, ent):
+    me = await c.get_me()
+    if me is None or me.id != int(a.account) or me.bot:
+        sys.exit("draft requires the explicitly selected user account; no write performed")
+    if isinstance(ent, types.Channel) and ent.forum:
+        sys.exit("draft does not support forum topics; no write performed")
+    target = await c.get_input_entity(ent)
+    target_id = me.id if isinstance(target, types.InputPeerSelf) else utils.get_peer_id(target)
+    if target_id != utils.get_peer_id(ent) or (
+        isinstance(peer(a.chat), int) and peer(a.chat) != utils.get_peer_id(ent)
+    ):
+        sys.exit("draft target differs from CHAT; no write performed")
+    message, entities = parse_message(read(a.file))
+    if not message.strip():
+        sys.exit("draft must contain nonblank text; no write performed")
+    desired = draft_content(types.DraftMessage(message, None, no_webpage=True, entities=entities))
+    # RPC retries could overwrite a draft changed on another device after the check.
+    c._request_retries = 0
+    c.flood_sleep_threshold = 0
+    try:
+        existing = await current_draft(c, target, target_id)
+    except (errors.RPCError, OSError, asyncio.TimeoutError, ValueError) as ex:
+        sys.exit(f"cannot inspect current draft: {type(ex).__name__}; no write performed")
+    if existing == desired:
+        print("draft=unchanged verified (not sent)", flush=True)
+        return
+    if existing and not a.replace:
+        sys.exit("existing draft differs; get owner approval before --replace; no write performed")
+    try:
+        await c(functions.messages.SaveDraftRequest(peer=target, message=message,
+                                                   entities=entities, no_webpage=True))
+    except (errors.RPCError, OSError, asyncio.TimeoutError) as ex:
+        print(f"draft save: {type(ex).__name__}; checking current state without retry", file=sys.stderr)
+    try:
+        confirmed = await current_draft(c, target, target_id)
+    except (errors.RPCError, OSError, asyncio.TimeoutError, ValueError):
+        confirmed = None
+    if confirmed != desired:
+        print("UNKNOWN: draft not confirmed; inspect the chat before retrying; no message sent", file=sys.stderr)
+        raise SystemExit(2)
+    print("draft=saved verified (not sent)", flush=True)
 
 
 async def todo(c, ent):
@@ -358,6 +439,11 @@ if __name__ == "__main__":
     s.add_argument("--pin", action="store_true")
     s.add_argument("--schedule-at", type=schedule_time, metavar="ISO", help="server send time, ISO 8601 with UTC offset, at least 30 seconds ahead")
     s.add_argument("--operation", metavar="FILE", help="private receipt required for scheduled sends; reuse on reruns")
+    d = sub.add_parser("draft", help="save and verify a private draft without sending or marking read")
+    d.add_argument("chat")
+    d.add_argument("file", help="nonblank UTF-8 Markdown text")
+    d.add_argument("--account", required=True, type=account_id, metavar="ID")
+    d.add_argument("--replace", action="store_true", help="replace a different draft only with explicit owner approval")
     e = sub.add_parser("edit")
     e.add_argument("chat")
     e.add_argument("msg_id", type=int)
@@ -394,4 +480,4 @@ if __name__ == "__main__":
         if a.cmd == "group":
             asyncio.run(group())
         else:
-            asyncio.run(in_chat({"send": send, "edit": edit, "todo": todo, "photo": photo, "topic": create_topic}[a.cmd]))
+            asyncio.run(in_chat({"send": send, "draft": draft, "edit": edit, "todo": todo, "photo": photo, "topic": create_topic}[a.cmd]))

@@ -11,28 +11,20 @@ on:
     branches: [main]
     paths:
       - 'plugins/issue-to-pr/**'
-      - '.claude-plugin/marketplace.json'
+      - '.gitattributes'
       - '.githooks/pre-commit'
       - '.github/workflows/issue-to-pr-tests.yml'
   pull_request:
+    paths:
+      - 'plugins/issue-to-pr/**'
+      - '.gitattributes'
+      - '.githooks/pre-commit'
+      - '.github/workflows/issue-to-pr-tests.yml'
+
+permissions:
+  contents: read
 
 jobs:
-  release-metadata:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check plugin versions and changelogs against the PR merge base
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: bash .githooks/pre-commit --ci "$PR_BASE" "$PR_HEAD"
-
   test:
     strategy:
       fail-fast: false
@@ -44,6 +36,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Ensure shellcheck (Linux)
         if: runner.os == 'Linux'

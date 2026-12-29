@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The issue-to-pr state marker. agent-dispatch vendors this file byte for byte; keep it bash 3.2.
+# The issue-to-pr state marker. Keep it compatible with Bash 3.2.
 # A comment's marker is its last line starting "<!-- issue-to-pr"; a state marker carries
 # key=value fields. Unknown keys are ignored, so an older reader survives a newer writer.
 

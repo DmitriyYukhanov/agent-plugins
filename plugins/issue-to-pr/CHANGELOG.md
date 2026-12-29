@@ -5,6 +5,17 @@ All notable changes to the **issue-to-pr** plugin will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.14.1] - 2026-12-26
+
+### Removed
+- Retire the separate agent-dispatch plugin and its marketplace listing. If you still use it, disable its scheduler and check any runs in progress.
+
+## [9.14.0] - 2026-12-24
+
+### Changed
+- Test suspected causes before choosing a fix and reassess stalled diagnoses.
+- Check state recovery against records produced by the application when possible.
+
 ## [9.13.0] - 2026-11-07
 
 ### Changed

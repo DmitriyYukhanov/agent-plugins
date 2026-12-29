@@ -63,12 +63,12 @@ def accounts() -> list[SimpleNamespace]:
     return [SimpleNamespace(UserId=user_id) for user_id in ids]
 
 
-def client_for(user_id: int | str) -> TelegramClient:
+def client_for(user_id: int | str, *, auto_reconnect=True) -> TelegramClient:
     session = ROOT / f"{int(user_id)}.session"
     if not session.is_file():
         raise SystemExit(f"account {user_id} is not configured; run tg_login.py")
     return TelegramClient(str(session), *credentials(), device_model="tg-account",
-                          receive_updates=False, raise_last_call_error=True)
+                          receive_updates=False, raise_last_call_error=True, auto_reconnect=auto_reconnect)
 
 
 def peer(ref):
@@ -93,11 +93,11 @@ async def warm(c, refs):
             pass
 
 
-async def open_chat(chat, acc=None):
+async def open_chat(chat, acc=None, *, auto_reconnect=True):
     """Connect as ACC, or as the first account that can open CHAT. Returns (client, entity, account id)."""
     target = peer(chat)
     for a in [acc] if acc else [x.UserId for x in accounts()]:
-        c = client_for(a)
+        c = client_for(a, auto_reconnect=auto_reconnect)
         try:
             await c.connect()
             await warm(c, [target])

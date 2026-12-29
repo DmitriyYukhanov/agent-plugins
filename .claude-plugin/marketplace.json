@@ -89,7 +89,7 @@
     {
       "name": "tg-essentials",
       "description": "Read and manage Telegram chats, send bot alerts, and publish checked deployment announcements.",
-      "version": "4.0.0",
+      "version": "4.3.0",
       "author": {
         "name": "Dmitry Yuhanov"
       },
@@ -120,20 +120,20 @@
       "homepage": "https://github.com/DmitriyYukhanov/agent-plugins"
     },
     {
-      "name": "agent-dispatch",
-      "description": "Run owner-approved GitHub issues locally through Claude Code or Codex, with optional verified SEO-incident intake.",
-      "version": "1.4.1",
+      "name": "orchestrator",
+      "description": "Coordinate issue queues, recover interrupted worker sessions and verify releases through the project's existing tools.",
+      "version": "1.25.0",
       "author": {
         "name": "Dmitry Yuhanov"
       },
-      "source": "./plugins/agent-dispatch",
+      "source": "./plugins/orchestrator",
       "category": "workflow",
       "homepage": "https://github.com/DmitriyYukhanov/agent-plugins"
     },
     {
       "name": "issue-to-pr",
       "description": "Take GitHub issues to reviewed pull requests through isolated worktrees, tests, and explicit merge gates.",
-      "version": "9.13.0",
+      "version": "9.14.1",
       "author": {
         "name": "Dmitry Yuhanov"
       },

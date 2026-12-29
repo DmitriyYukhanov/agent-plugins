@@ -5,7 +5,9 @@ SEO Pulse recommends one change per site, or tells you why to wait. After you
 make a change, compare clicks, impressions, click-through rate, and position
 with your baseline.
 
-## Quick start
+You can also [check saved AI answers](#check-saved-ai-answers) or [audit public pages](#set-up-recurring-checks) without Search Console.
+
+## Review a site with Search Console
 
 1. **Install.** If you already have the marketplace, run only the second command for your host.
 
@@ -23,7 +25,7 @@ with your baseline.
    codex plugin add seo-pulse@dmitriy-claude-plugins
    ```
 
-2. **Run.** Open the site's repository. Connect a Search Console property you can read, then ask:
+2. **Run.** Open your site's repository and connect a Search Console property you can read. If Codex lacks Search Console tools, follow the [OAuth and MCP setup guide](skills/seo-pulse/references/setup.md#local-oauth-and-mcp) first. Then ask for a read-only review.
 
    > Use SEO Pulse for a read-only review of this project. Verify which pages we own and check any active measurements. Recommend one change per site or explain why we should wait.
 
@@ -47,10 +49,13 @@ set up `.claude/seo-pulse.json` and Search Console access with the
 | Public-page audits | Compare approved URLs with their expected status, redirects, canonical URLs, noindex directives, and sitemap entries. You can also check titles, metadata, empty docs, page language, and broken links within owned paths. [Technical guide](skills/seo-pulse/references/technical.md). |
 | [AI visibility](skills/seo-visibility/SKILL.md) | Counts of brand mentions, answers citing owned or third-party URLs, and gaps in saved answers. |
 
-For a local export, try "Use seo-visibility to report mentions, citations,
-and missing evidence from these saved answers." Use the [observation
-format](skills/seo-visibility/references/observations.md) for manual captures.
-Keep raw answers local. This review needs no Search Console access.
+## Check saved AI answers
+
+Give the agent a local export or use the [observation format](skills/seo-visibility/references/observations.md) for manual captures.
+
+> Use seo-visibility to count brand mentions in these saved answers. Show which answers cite our site, which cite other sources, and where evidence is missing.
+
+Keep the raw answers local. The skill works with the evidence you supply. It doesn't query AI services or collect new answers.
 
 Search Console covers Google Search. Sales, conversions, and marketplace
 rankings need their own evidence. A change in metrics alone doesn't show
