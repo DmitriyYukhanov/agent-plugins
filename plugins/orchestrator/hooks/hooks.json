@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$PLUGIN_ROOT\" ] && command -v python3 >/dev/null 2>&1; then python3 -I -B \"$PLUGIN_ROOT/scripts/stop.py\"; fi",
+            "commandWindows": "$python = $env:ORCHESTRATOR_STOP_PYTHONW; if ($python -and $python -match '^[A-Za-z]:[\\\\/]' -and [IO.Path]::GetFileName($python) -ieq 'pythonw.exe' -and [IO.File]::Exists($python) -and $env:PLUGIN_ROOT) { $script = Join-Path $env:PLUGIN_ROOT 'scripts/stop.py'; $start = [Diagnostics.ProcessStartInfo]::new($python, ('-I -B ' + [char]34 + $script + [char]34)); $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true; $process = [Diagnostics.Process]::Start($start); try { $process.StandardInput.Write([Console]::In.ReadToEnd()); $process.StandardInput.Close(); [Console]::Out.Write($process.StandardOutput.ReadToEnd()); $process.WaitForExit(); exit $process.ExitCode } finally { $process.Dispose() } }",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}
