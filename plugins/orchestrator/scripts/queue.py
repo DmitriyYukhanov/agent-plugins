@@ -580,6 +580,15 @@ def run(event, path, *, host_actor=None):
                     for session, mark in marks.items()), "Invalid observed marks")
             result["mismatches"] = sorted(session for session, expected in indicators.items()
                                           if expected != "?" and session in marks and marks[session] != expected)
+            if role == "controller" and state:
+                green_rechecks = sorted(
+                    worker["worker"] for worker in state["workers"].values()
+                    if marks.get(worker.get("worker")) == INDICATOR_MARKS["working"]
+                    and (worker["phase"] == "done" or (
+                        worker["phase"] == "local" and indicators[worker["worker"]] == "?"))
+                )
+                if green_rechecks:
+                    result["green_rechecks"] = green_rechecks
         signals = queue_signals(state, now)
         if signals:
             result["signals"] = signals

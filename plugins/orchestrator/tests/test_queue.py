@@ -152,6 +152,49 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(done["mismatches"], [])
         self.send("indicate", **evidence, reject=True)
 
+    def test_check_green_rechecks_follow_yield_and_done_without_writing(self):
+        green = "🟢"
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(worker="z-worker", release=False)
+        complete = self.assign("org/repo#3", "a-worker", release=False)
+        marks = {owner["worker"]: green, complete["worker"]: green, "unbound": green}
+        check = {"role": "controller", "marks": marks}
+
+        self.send("indicate", **owner, status="working", evidence="local-work")
+        self.send("indicate", **complete, status="owner", evidence="owner-question")
+        self.assertNotIn("green_rechecks", self.send("check", **check))
+        scope = {"operation": "verify", "target": "lab"}
+        self.send("request", **owner, kind="check", **scope)
+        waiting = self.send("check", **check)
+        self.assertNotIn("green_rechecks", waiting)
+        self.assertEqual(waiting["mismatches"], ["a-worker", "z-worker"])
+
+        grant = self.send("grant", **owner)["slot"]["grant"]
+        self.send("begin", **owner, grant=grant, **scope)
+        self.assertNotIn("green_rechecks", self.send("check", **check))
+        self.send("settle", **owner, grant=grant, evidence="verified")
+        self.send("yield", **owner, grant=grant, evidence="handoff")
+        self.send("done", **complete, evidence="accepted", resolved="owner-question")
+
+        before = self.db.read_bytes()
+        first = self.send("check", **check)
+        self.assertEqual(first["state"]["generation"], self.generation)
+        self.assertEqual(first["indicators"], {"z-worker": "?"})
+        self.assertEqual(first["mismatches"], [])
+        self.assertEqual(first.get("green_rechecks"), ["a-worker", "z-worker"])
+        self.assertEqual(self.send("check", **check), first)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertNotIn("green_rechecks", self.send("check", role="supervisor", marks=marks))
+
+        # Active work or a verified wait can replace the unclassified local state.
+        for status in ("working", "dependency", "deferred", "owner"):
+            self.send("indicate", **owner, status=status, evidence="new-activity")
+            self.assertNotIn("green_rechecks", self.send("check", role="controller", marks={
+                "z-worker": green, "a-worker": "", "unbound": green,
+            }))
+
+
     def test_worker_updates_own_indicator_and_reconciles_exact_answer(self):
         self.enroll()
         self.send("resume", decision="go")
