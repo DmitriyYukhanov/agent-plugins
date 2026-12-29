@@ -53,12 +53,13 @@ Releases are automatic: a push to `main` that touches `plugins/**` assembles the
 
 ## New plugin checklist
 
-A new `plugins/<name>/` directory needs all four. The pre-commit hook checks the manifest, the marketplace entry and the README section on every branch, and the CHANGELOG entry only on a commit to main or master:
+A new `plugins/<name>/` directory needs the following files and entries. The pre-commit hook checks the manifest, the marketplace entry and the README section on every branch. It checks the changelog on main and master. Run `python scripts/tests/test_catalog.py` to check the full catalog before opening a PR.
 
 1. `plugins/<name>/.claude-plugin/plugin.json`: manifest with name, version, description (the only location Claude Code reads)
 2. `plugins/<name>/CHANGELOG.md`: initial `[1.0.0]` entry
 3. `.claude-plugin/marketplace.json`: entry with matching version, description, author, source, category, homepage
-4. `README.md`: install command and a `### <plugin-name>` section, in alphabetical position
+4. `README.md`: a link in the task table, an install command and a `### <plugin-name>` section in alphabetical order
+5. `docs/plugin-compatibility.md`: a row with host requirements and verification limits
 
 ## Git hooks
 
