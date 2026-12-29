@@ -63,7 +63,8 @@ class QueueTests(unittest.TestCase):
             brief and action not in ("profile", "settings", "acceptance", "alert"))
         self.assertEqual(response.get("brief"), True if compact else None)
         state = response["result"]
-        if action not in ("profile", "settings", "status", "acceptance", "alert", "check"):
+        if action not in ("profile", "settings", "status", "acceptance", "alert", "check",
+                          "verify_grant", "worker_view", "message", "series_start", "series_finish"):
             self.generation += 1
             self.assertEqual(state["generation"], self.generation)
         return state
@@ -683,6 +684,214 @@ class QueueTests(unittest.TestCase):
         owner["grant"] = state["slot"]["grant"]
         self.send("begin", **owner, **scope)
         return owner
+
+    def series_setup(self, release=False):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=release)
+        scope = dict(operation="verify", target="lab")
+        plan = dict(environment="test", decision="series-approval", seconds=120, steps=["smoke", "report"])
+        return owner, scope, plan
+
+    def begin_series(self, owner, scope, plan, request=1):
+        admission = self.send("reserve", **owner, **scope, kind="check", request=request, series=plan)
+        slot = admission["slot"]
+        self.assertEqual(admission["schema"], 6)
+        self.assertEqual(slot["expires"], admission["updated"] + plan["seconds"])
+        started = self.send("begin", **owner, **scope, grant=slot["grant"])
+        self.assertEqual(started["slot"]["expires"], slot["expires"])
+        return dict(owner, **scope, grant=slot["grant"], expires=slot["expires"])
+
+    def test_series_uses_one_grant_and_two_private_receipts(self):
+        owner, scope, plan = self.series_setup()
+        held = self.begin_series(owner, scope, plan)
+        grant = held["grant"]
+        before = self.send("status")["board"]
+        grant_message = self.send("message", **owner, event="GRANT",
+                                  details=dict(authority="approval", stop_condition="new risk"))
+        rendered = json.loads(grant_message["message"])
+        self.assertEqual(rendered["series"], plan)
+        self.assertEqual(rendered["grant"], grant)
+        self.assertIn("step authorization", self.send("verify_grant", **held, host="work", reject=True))
+        self.assertIn("next series step", self.send("series_start", **held, host="work", step="report", reject=True))
+        for wrong in (dict(worker="imposter"), dict(grant="old"), dict(target="prod"), dict(operation="deploy"),
+                      dict(expires=held["expires"] + 1), dict(claim="other"), dict(issue="org/repo#3")):
+            with self.subTest(wrong=wrong):
+                self.send("series_start", **dict(held, **wrong), host="work", step="smoke", reject=True)
+        for host in (None, "control", "imposter"):
+            self.send("series_start", **held, host=host, step="smoke", reject=True)
+
+        def compete_for_same_start(_):
+            # These parallel calls use the CLI and the same journal, with no controller turn.
+            data = dict(action="series_start", project="board", step="smoke", **held)
+            return subprocess.run([sys.executable, "-B", str(CLI), "--db", str(self.db)],
+                                  input=json.dumps(data), text=True, capture_output=True,
+                                  env=dict(os.environ, CODEX_THREAD_ID="work"))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = list(pool.map(compete_for_same_start, range(2)))
+        self.assertEqual(sorted(attempt.returncode for attempt in attempts), [0, 1])
+        success = next(attempt for attempt in attempts if attempt.returncode == 0)
+        self.assertEqual(json.loads(success.stdout)["result"],
+                         dict(held, project="board", start=True, step="smoke"))
+        self.send("series_start", **held, host="work", step="report", reject=True)
+        for _ in range(2):
+            self.assertEqual(self.send("series_finish", **held, host="work", step="smoke", evidence="ok-1"),
+                             dict(held, project="board", recorded=True, step="smoke"))
+        self.send("series_finish", **held, host="work", step="smoke", evidence="changed", reject=True)
+        self.send("series_start", **held, host="work", step="smoke", reject=True)
+        self.send("series_start", **held, host="work", step="report")
+        self.send("series_finish", **held, host="work", step="report", evidence="ok-2")
+        self.assertEqual(self.send("status")["board"], before)
+        self.assertEqual(self.send("worker_view", **owner, host="work")["series_receipts"], [
+            dict(step="smoke", evidence="ok-1", reconciliation=None),
+            dict(step="report", evidence="ok-2", reconciliation=None),
+        ])
+        done_details = dict(request=1, grant=grant, evidence="stage-accepted")
+        message = json.loads(self.send("message", **owner, host="work", event="DONE",
+                                       details=done_details)["message"])
+        self.assertEqual({key: message[key] for key in done_details}, done_details)
+        self.assertNotIn("series_receipts", message)
+        self.assertNotIn("ok-1", json.dumps(message))
+        self.send("settle", **owner, grant=grant, evidence="stage-verified", series_step="report")
+        self.assertIn("renewed", self.send("renew", **owner, grant=grant, reject=True))
+        profile = self.db.parent / "projects" / "board.json"
+        original = profile.read_text()
+        profile.write_text(json.dumps(dict(json.loads(original), policy=["changed"])))
+        self.assertIn("policy changed", self.send("message", **owner, host="work", event="DONE",
+                                                details=done_details, reject=True))
+        self.assertIn("policy changed", self.send("done", **owner, **done_details, reject=True))
+        self.send("message", **owner, host="work", event="YIELD",
+                  details=dict(done_details, next_condition="a new decision"))
+        profile.write_text(original)
+        state = self.send("done", **owner, **done_details)
+        self.assertIsNone(state["slot"])
+        self.assertEqual(state["schema"], 2)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM series_steps").fetchone()[0], 2)
+
+    def test_series_yields_to_competitor_after_safe_boundary(self):
+        owner, scope, plan = self.series_setup()
+        held = self.begin_series(owner, scope, plan)
+        self.send("series_start", **held, host="work", step="smoke")
+        other = self.assign("org/repo#3", "next", release=False)
+        self.send("request", **other, kind="check", **scope)
+        self.send("series_finish", **held, host="work", step="smoke", evidence="safe")
+        self.assertIn("Competing request", self.send("series_start", **held, host="work",
+                                                   step="report", reject=True))
+        self.send("withdraw", **other)
+        self.assertIn("Competing request", self.send("series_start", **held, host="work",
+                                                   step="report", reject=True))
+        self.send("request", **other, request=2, kind="check", **scope)
+        details = dict(request=1, grant=held["grant"], evidence="stage-stopped")
+        self.send("message", **owner, host="work", event="YIELD",
+                  details=dict(details, next_condition="a new grant"))
+        self.send("settle", **owner, grant=held["grant"], evidence="safe", series_step="smoke")
+        self.send("done", **owner, **details, reject=True)
+        self.send("yield", **owner, **details)
+        state = self.send("grant", **other, request=2)
+        self.assertEqual(state["slot"]["worker"], "next")
+        self.assertNotIn("series", state["slot"])
+
+    def test_series_interruption_requires_independent_reconciliation(self):
+        owner, scope, plan = self.series_setup()
+        held = self.begin_series(owner, scope, plan)
+        self.send("series_start", **held, host="work", step="smoke")
+        for step in plan["steps"]:
+            self.assertIn("Unconfirmed", self.send("series_start", **held, host="work", step=step, reject=True))
+        details = dict(request=1, grant=held["grant"], evidence="uncertain")
+        self.send("message", **owner, host="work", event="YIELD",
+                  details=dict(details, next_condition="independent reconciliation"))
+        self.send("message", **owner, host="work", event="DONE", details=details, reject=True)
+        self.send("yield", **owner, **details, reject=True)
+        self.assertIn("reconciliation", self.send("settle", **owner, grant=held["grant"],
+                                                 evidence="report", series_step="smoke", reject=True))
+        self.send("series_finish", **held, host="work", step="smoke", evidence="ok")
+        self.send("series_start", **held, host="work", step="report")
+        settlement = dict(owner, grant=held["grant"], evidence="report", reconciliation="independent-proof")
+        self.assertIn("series settlement step", self.send(
+            "settle", **settlement, series_step="smoke", reject=True))
+        self.send("series_finish", **held, host="imposter", step="report", evidence="forged", reject=True)
+        self.assertEqual(self.send("worker_view", **owner)["series_receipts"][-1],
+                         dict(step="report", evidence=None, reconciliation=None))
+        self.assertTrue(self.send("status")["board"]["slot"]["in_flight"])
+        self.send("yield", **owner, **details, reject=True)
+        self.send("settle", **settlement, series_step="report")
+        self.assertEqual(self.send("worker_view", **owner)["series_receipts"], [
+            dict(step="smoke", evidence="ok", reconciliation=None),
+            dict(step="report", evidence=None, reconciliation="independent-proof"),
+        ])
+        self.send("series_finish", **held, host="work", step="report", evidence="late", reject=True)
+        self.send("yield", **owner, **details)
+        self.send("series_start", **held, host="work", step="smoke", reject=True)
+
+    def test_series_stops_at_expiry_or_authority_change(self):
+        owner, scope, plan = self.series_setup()
+        held = self.begin_series(owner, scope, plan)
+        self.send("series_start", **held, host="work", step="smoke")
+        profile = self.db.parent / "projects" / "board.json"
+        original = profile.read_text()
+        profile.write_text(json.dumps(dict(json.loads(original), policy=["changed"])))
+        self.send("series_finish", **held, host="work", step="smoke", evidence="ok")
+        self.assertIn("policy changed", self.send("series_start", **held, host="work", step="report", reject=True))
+        profile.write_text(original)
+        self.send("pause", decision="wait")
+        self.assertIn("authority changed", self.send("series_start", **held, host="work", step="report", reject=True))
+        self.send("resume", decision="revised-authority")
+        self.assertIn("authority changed", self.send("series_start", **held, host="work", step="report", reject=True))
+        self.expire_slot()
+        self.assertIn("expired", self.send("series_start", **dict(held, expires=1),
+                                          host="work", step="report", reject=True))
+        self.send("settle", **owner, grant=held["grant"], evidence="safe", series_step="smoke")
+        self.send("yield", **owner, grant=held["grant"], evidence="expired")
+
+    def test_series_settlement_compares_even_an_empty_journal(self):
+        owner, scope, plan = self.series_setup()
+        held = self.begin_series(owner, scope, plan)
+        settlement = dict(owner, grant=held["grant"], evidence="safe")
+        self.send("settle", **settlement, reject=True)
+        self.send("settle", **settlement, series_step="smoke", reject=True)
+        self.send("settle", **settlement, series_step=None)
+        self.send("yield", **settlement)
+
+    def test_series_rejects_unscoped_or_contested_reservation(self):
+        owner, scope, plan = self.series_setup()
+        first = self.send("status")["board"]
+        for invalid in (dict(plan, environment="production"), dict(plan, seconds=901), dict(plan, seconds=True),
+                        dict(plan, steps=["duplicate", "duplicate"]), dict(plan, steps=["one"]),
+                        dict(plan, decision=""), dict(plan, target="another")):
+            with self.subTest(invalid=invalid):
+                self.send("reserve", **owner, **scope, kind="check", request=1, series=invalid, reject=True)
+        for kind in ("shared", "release"):
+            self.send("reserve", **owner, **scope, kind=kind, request=1, series=plan, reject=True)
+        self.assertEqual(self.send("status")["board"], first)
+        other = self.assign("org/repo#3", "next", release=False)
+        self.send("request", **other, **scope, kind="check")
+        self.send("request", **owner, **scope, kind="check")
+        self.assertIn("one eligible assignment", self.send("grant", **owner, series=plan, reject=True))
+        ordinary = self.send("grant", **other)
+        self.assertNotIn("series", ordinary["slot"])
+
+    def test_series_preserves_release_and_blocks_repeat_deployment(self):
+        owner, scope, plan = self.series_setup(release=True)
+        release = dict(revision="build-a", deployed="build-a", verified=True, proof="live",
+                       required=["feed"],
+                       receipts=[dict(destination="feed", revision="build-a", message_id=1, result="SENT")])
+        slot = self.send("reserve", **owner, request=1, kind="release", operation="deploy", target="prod")["slot"]
+        self.send("begin", **owner, grant=slot["grant"], operation="deploy", target="prod")
+        self.send("settle", **owner, grant=slot["grant"], evidence="release-proof", release=release)
+        self.send("yield", **owner, grant=slot["grant"], evidence="release-complete")
+        held = self.begin_series(owner, scope, plan, request=2)
+        for step in plan["steps"]:
+            self.send("series_start", **held, host="work", step=step)
+            self.send("series_finish", **held, host="work", step=step, evidence="test-proof")
+        settlement = dict(owner, grant=held["grant"], evidence="stage-proof", series_step="report")
+        self.send("settle", **settlement, release=release, reject=True)
+        self.send("settle", **settlement)
+        self.send("yield", **owner, grant=held["grant"], evidence="stage-done")
+        self.send("request", **owner, request=3, kind="release", operation="deploy", target="prod", reject=True)
+        final = self.send("done", **owner, request=2, evidence="accepted", release=release)
+        self.assertEqual(final["workers"][owner["issue"]]["release"], release)
 
     def test_reserve_keeps_begin_separate_and_rolls_back_busy_request(self):
         self.enroll()

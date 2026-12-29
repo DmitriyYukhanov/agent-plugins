@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.26.0] - 2026-12-30
+
+### Added
+
+- Run related checks under one grant, record receipts locally and yield when another worker needs the slot.
+
 ## [1.25.0] - 2026-12-29
 
 ### Added

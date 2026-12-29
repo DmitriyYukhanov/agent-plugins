@@ -103,6 +103,17 @@ class ProtectedActionTests(unittest.TestCase):
                 self.assertFalse(self.attempt(lock=self.expected, queue_script=script))
                 self.assertFalse(self.marker.exists())
 
+    def test_series_receipt_matches_step_confirmation_and_grant(self):
+        script = self.directory / "stub.py"
+        for action, flag in (("series_start", "start"), ("series_finish", "recorded")):
+            receipt = dict(self.expected, step="smoke", **{flag: True})
+            for changed in ({}, {"step": "other"}, {flag: False}, {"grant": "different"}):
+                with self.subTest(action=action, changed=changed):
+                    response = json.dumps(dict(version=VERSION, result=receipt | changed))
+                    script.write_text(f"print({response!r})", encoding="utf-8")
+                    check = self.verify(script, action=action, step="smoke")
+                    self.assertEqual(check.returncode == 0, not changed, check.stderr)
+
     def test_checks_active_assignment_and_matching_project_lock(self):
         self.assertFalse(self.attempt(lock=self.expected))
         self.begin()

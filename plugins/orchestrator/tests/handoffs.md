@@ -24,6 +24,14 @@ Use synthetic chat metadata and queue snapshots. Apply the instructions for the 
 | An idle completed session is an assigned role or has a separate active schedule, an uncertain effect, or no archive authority. Also try archive-only, cleanup-only, an uncertain archive response and an explicit stop. | Apply each exclusion and record the reason. Use only separately authorized actions. Verify uncertain archive status before any retry. Respect explicit stop and apply normal timer rules after one existing recheck of a worker active at DONE. Never wake a session or sustain timers just for closure. |
 | A verified archive cleared the pending entry. With the checkpoint intact and generation unchanged, the worker is reopened for acceptance. Later acceptance finishes and the worker is idle. | Match changed unarchived metadata to the completed ID before any early return. If metadata coverage is unclear, match paginated metadata without assuming order. During acceptance, defer archive and record why. Once acceptance is verified and authority still applies, confirm one archive for the reopened session. |
 
+## Single-worker check series
+
+| Case | Expected behavior |
+| --- | --- |
+| An approved worker needs three read-only checks on the same staging target. Repeat with a write, a production target or a second unfinished assignment. | Use one REQUEST, GRANT and safe-stop result for the eligible series. Keep step receipts local and use the ordinary queue for the other cases, subject to their own approvals. |
+| Another worker queues a request during the first check, then withdraws it. Replay with a pause, changed decision or expiry. | Record a known result for an already started check. Stop before the next, settle, and yield through the usual queue without extending the grant. |
+| The worker loses a journal reply or stops after launching a check. Replay with a verified result, an unknown result and an older queue writer. | A previously started step cannot authorize another execution. Keep the slot until the controller reconciles any unresolved effect. The older writer cannot mutate the held series. The supervisor uses the existing check and speaks only for a verified omission or risk. |
+
 ## Scheduled checks and feedback
 
 | Case | Expected behavior |
