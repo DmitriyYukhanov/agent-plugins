@@ -20,6 +20,31 @@ Before send_message_to_thread, verify both chat IDs and the owner's explicit per
 
 For [worker closure](../references/protocol.md#worker-closure), use paginated list_threads with mode=history and archived=false to find unarchived workers. Use read_thread for matching candidates. For authorized archive-only, call set_thread_archived with the exact worker ID and archived=true. To verify the action or reconcile an uncertain result, find that ID in paginated list_threads with mode=history and archived=true. Never run close-session against the controller's own chat to close a worker. Preserve project checks and any required separate merge turn. Never delete chat history.
 
+## PowerShell queue verification
+
+Run this check on its own. Set `$queueScript` to the active installation's absolute queue script path, `$queueArgs` to an array of database arguments (empty for the default), `$loadedVersion` to that installation's version and `$verifyGrant` to the `verify_grant` request described in [before a protected action](../references/protocol.md#before-a-protected-action). Use PowerShell 7.
+
+```powershell
+$queueReply = $verifyGrant | ConvertTo-Json -Compress | & python $queueScript @queueArgs
+if ($LASTEXITCODE -ne 0 -or -not $queueReply) { throw 'Queue verification failed' }
+$receipt = ConvertFrom-Json -InputObject ($queueReply -join "`n") -AsHashtable -NoEnumerate -ErrorAction Stop
+if ($receipt -isnot [System.Collections.IDictionary] -or
+    -not [object]::Equals($receipt.version, $loadedVersion) -or
+    $receipt.result -isnot [System.Collections.IDictionary]) {
+    throw 'Invalid queue verification reply'
+}
+foreach ($key in 'project', 'issue', 'worker', 'claim', 'grant', 'expires', 'operation', 'target') {
+    $expected = $verifyGrant[$key]
+    if ($key -eq 'expires') { $expected = [long]$expected }
+    if ($null -eq $expected -or -not [object]::Equals($receipt.result[$key], $expected)) {
+        throw "Queue verification mismatch: $key"
+    }
+}
+$receipt.result
+```
+
+Check the receipt and the current project lock before a separate invocation of the protected action. In PowerShell, a native command's nonzero exit can leave later commands running.
+
 ## Chat titles
 
 Worker self-indicate requires the host-provided `CODEX_THREAD_ID` to match both `actor` and `worker` on the bound project, issue, claim and generation. Use the existing host environment. If the identity is absent or mismatched, retain the evidence for the controller. Self-indicate authorizes only the worker's own status write.

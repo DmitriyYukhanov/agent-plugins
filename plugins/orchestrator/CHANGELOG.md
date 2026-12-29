@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.22.1] - 2026-12-29
+
+### Fixed
+
+- Stop protected actions when the queue check fails.
+
 ## [1.22.0] - 2026-12-29
 
 ### Added
