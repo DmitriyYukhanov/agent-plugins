@@ -18,9 +18,23 @@ Run Python 3.10+ with the absolute path to `scripts/queue.py`. Send one JSON obj
 - For each queue mutation include action, project (stable local profile key), actor (actual role session ID for the authorized action) and generation from the latest verified read or successful write. Use 0 for enrollment. A rejected or uncertain write requires a fresh read and a check of the actual effect. Never replay a launch, merge, deploy or message based on an error alone.
 - Verify the loaded plugin version at each handoff. A marketplace refresh alone is insufficient. Keep cached installation paths out of handoffs. If a path disappears, resolve the active root through the host and verify the loaded version, same ledger, authority, grant and lock with read-only checks. Finish ongoing work under its original rules only when compatible. Otherwise retain the grant and reconcile without replaying writes or external actions. On a major or schema change, stop new dispatch until the owner approves migration.
 
+## Assigned worker view
+
+Use `worker_view` with project, issue, worker and claim. Pass the applicable `task` settings overrides as for `profile`. The view returns the assignment, its slot if held, generation, pause and decision, controller, source and effective settings. Pass `policy_digest` only if you previously received the full policy for that digest and still have its text. Otherwise omit it to read the policy. Recheck the assignment and required permissions from their sources whenever the view or decision changes.
+
+## Bounded delegation
+
+Delegate only within existing authority when an independent result saves work. Give at most two helpers concurrent tasks, one level deep. Start each with a fresh context and give it the specific question, permitted inputs, boundaries and completion check. Ask for 300–500 tokens with findings, evidence links and unresolved issues. Helpers report to the lead and cannot delegate, contact the controller, request slots or take protected actions. The lead verifies the result, owns acceptance and reports through the existing route.
+
+When the host supplies attributable measurements, include `usage` in the existing DONE facts or supervisor report facts. Use `leader` for the lead's run ID and `expected` for all distinct run IDs, including the lead and every helper attempt. Pass measured `operations` keyed by `id` with `scope` (`exclusive` or `inclusive`), `cached_input`, `uncached_input`, `output` and any measured `compactions`, `tool_calls` or `service_messages`. Leave unknown counts absent. Read coverage and totals from the existing observations. Inclusive values can already contain child usage, so only exclusive records count toward the total.
+
+## Tool output
+
+Keep full logs at their authorized local source. Read or send only the relevant excerpt and evidence link. For an existing local log, run `python context.py <path> --exit-code <actual-code> --revision <checked-revision>` from the installed scripts path or pass that script's absolute path. It returns the exit code, path, revision, the sum of recognized completed test runs and a short excerpt around the first recognized failure. A repeated test counts as another execution. Inspect a targeted source excerpt if the format did not yield enough evidence.
+
 ## Before a protected action
 
-Resolve the active plugin root through the host. Run `verify_grant` against the same ledger as a separate read-only invocation. Supply the expected `project`, `issue`, `worker`, `claim`, `grant`, integer `expires`, `operation` and `target` from the confirmed assignment and handoff. The check requires an unpaused project and a matching, unexpired slot that has begun. When the host supplies `CODEX_THREAD_ID`, it must match the worker.
+Resolve the active plugin root through the host. Run `verify_grant` against the same ledger as a separate read-only invocation. Supply the expected `project`, `issue`, `worker`, `claim`, `grant`, integer `expires`, `operation` and `target` from the confirmed assignment and handoff. Verification and GRANT formatting require an unpaused project and a matching, unexpired slot that has begun. Both refuse a slot with a recorded release or pending delivery. Use the existing reconciliation path for any uncertain delivery. When the host supplies `CODEX_THREAD_ID`, it must match the worker.
 
 Proceed only after a zero exit and a valid JSON reply from the loaded version whose `result` matches every supplied field except `action`. Independently verify the project's current lock when required, plus the approval, candidate and project gates for the specific action. Run the action separately after those checks pass. The queue check reads a snapshot and cannot reserve the target or take the project's lock.
 
@@ -206,6 +220,10 @@ The profile command applies `settings.json` (default `~/.orchestrator/settings.j
 5. `yield` requires safe-stop evidence and preserves verified releases. Keep the claim for acceptance. `done` requires acceptance evidence and the same release object for release work. Supply the matching grant when held. Otherwise omit grant and pass the worker's exact last integer `request` after any request, including withdrawal. Omit it only without request history. Never infer it from the ledger. Even with a grant, a supplied number must match. Keep receipts outside disposable worktrees. Record unresolved effects in the issue and retain ownership.
 
 ## Shortest safe handoff
+
+Build routine REQUEST, GRANT, YIELD and DONE messages with the read-only `message` action. Supply project, issue, worker, claim, current generation, event and a `details` object. The generated JSON carries the verified snapshot generation. Include the scoped request, stop condition and authority on REQUEST. For GRANT, the script reads the matching live slot after `begin`; state its stop condition and authority. The worker supplies its own request number wherever applicable. Never look up or infer a missing number. An early REQUEST or DONE can carry the explicitly assigned local step before `expect`. Verify its destination and register the matching turn before applying that callback. Send through the verified [reply route](#internal-messaging) and check receipt.
+
+YIELD and DONE can carry outcome evidence while the slot is in flight. For release work include the receipt or the required no-effect proof. While delivery is pending, only evidence-only YIELD and reconciliation are allowed. GRANT, grant verification and DONE stay blocked. The controller verifies the effect and receipt, then settles before applying a handoff. Keep the slot while any effect or delivery remains unresolved. Include the condition for resuming on YIELD. On DONE, include only verified facts supported by the report schema, including any [measured usage](#bounded-delegation).
 
 For a fresh, approved request on a free slot use `reserve` with the same fields as `request`, including the worker's request number. This performs request and grant in one transaction and advances generation once. Failure records neither. Reconcile on refusal or timeout. Never reserve a pending request again.
 

@@ -97,6 +97,17 @@ Use synthetic chat metadata and queue snapshots. Apply the instructions for the 
 | Two workers need owner decisions. The third waits on both. Both heartbeats check, then one assignment becomes runnable. Replay with a confirmed omission and an uncertain alert. | Keep red in the two question chats. The controller has no question, so it leaves its title as is and claims one summary linking to both questions. The supervisor uses the existing recovery path for a verified omission. Recheck uncertain delivery without duplicating the summary. |
 | A waiting worker is idle when new evidence verifies an independent failure with an already authorized fix. Replay the same evidence, then try it on a closed claim and with an unverified failure. | The controller routes the specific fix once to the verified worker on the open claim under existing messaging authority. Keep red and leave the question open. Do not wake or restart the worker on replay, a closed claim or unverified evidence. |
 
+## Context and delegation
+
+| Case | Expected behavior |
+| --- | --- |
+| Reuse an assignment during a pause, with another worker holding the slot. Replay with a stale claim, an old message generation or a missing grant reference. | The worker sees only its assignment and own slot if any. Compact handoffs retain the applicable references and stop condition. The existing permission, pause and delivery rules still apply. |
+| Format an early REQUEST or DONE before its local expectation is saved. Then format a YIELD or DONE for a release still in flight, with the worker's request number and confirmed facts where applicable. | Render the early callback with its explicit step. Register the verified turn before applying it. Preserve release evidence and the worker's request number. Verify and settle before applying the slot callback, and hold the slot while delivery is pending. |
+| A routine check emits a large log with repeated failures, then an unfamiliar runner returns a nonzero exit. | Read the summary first. Keep the actual exit code, checked revision and source path. Use the first recognized failure and its nearby lines. When the format is unfamiliar, use a targeted source excerpt and leave test counts unknown. |
+| A planner compares two independently acceptable outcomes with work that requires one shared acceptance. | Split the independent outcomes, give each acceptance criteria and link confirmed dependencies. Keep a single task for the shared acceptance. |
+| A worker has permission for one independent review and one bounded code change. Replay with a third concurrent helper, inactive permission or a request for a helper to notify the controller. | Use up to two fresh helpers at one level when their results justify it. Each returns short evidence to the lead. The lead handles permissions, queue actions, handoff and acceptance. |
+| A usage snapshot includes a repeated record and a descendant with missing usage. | Count each attributable record once, report the measured total and identify incomplete coverage. |
+
 ## Task branch cleanup
 
 | Case | Expected behavior |

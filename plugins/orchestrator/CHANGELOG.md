@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.25.0] - 2026-12-29
+
+### Added
+
+- Generate compact handoffs and show workers the queue state they need for their assignment.
+- Summarize local test logs with the exit status, test counts and first error when detected.
+- Plan independently acceptable tasks and report measured usage across authorized delegation.
+
 ## [1.24.0] - 2026-12-29
 
 ### Added

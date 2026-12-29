@@ -34,5 +34,11 @@
   "mechanical": [
     "gpt-6.2-sol",
     "low"
-  ]
+  ],
+  "delegates": {
+    "research": ["gpt-6.2-sol", "low"],
+    "code": ["gpt-6.2-sol", "medium"],
+    "diagnosis": ["gpt-6.3-astra", "medium"],
+    "architecture": ["gpt-6.3-astra", "high"]
+  }
 }
