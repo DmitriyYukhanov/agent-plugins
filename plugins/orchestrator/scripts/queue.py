@@ -509,6 +509,21 @@ def report_signals(records):
     return observations
 
 
+def supervisor_observations(saved, facts):
+    rows = {row["id"]: row for row in saved}
+    for row in report_signals(facts):
+        previous = rows.get(row["id"], {})
+        if any(previous[key] != row[key] for key in previous.keys() & row.keys() - {"tokens"}):
+            continue
+        if "tokens" in previous and "tokens" in row:
+            old, new = previous["tokens"], row["tokens"]
+            if any(old[key] != new[key] for key in old.keys() & new.keys()):
+                continue
+            row["tokens"] = old | new
+        rows[row["id"]] = previous | row
+    return list(rows.values())
+
+
 def run(event, path, *, host_actor=None):
     action = field(event, "action")
     if action == "profile":
@@ -540,10 +555,7 @@ def run(event, path, *, host_actor=None):
         if signals:
             result["signals"] = signals
         if role == "supervisor" and state and not state["paused"]:
-            observations = list(state.get("observations", []))
-            completed = {row["id"] for row in observations}
-            observations.extend(row for row in report_signals(event.get("report_facts"))
-                                if row["id"] not in completed)
+            observations = supervisor_observations(state.get("observations", []), event.get("report_facts"))
             if observations:
                 result["observations"] = observations
         return result

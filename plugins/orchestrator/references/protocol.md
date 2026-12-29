@@ -196,7 +196,7 @@ Use existing reports to spot missed handoffs, duplicate wakes, repeated approval
 
 Apply [feedback participation](#feedback-participation) before either send. Honor pauses and read-only checks.
 
-On `done` include `facts` when evidence is already available. Omit unavailable measurements. Never delay completion to collect them. Only the supervisor's ordinary `check` projects recent `observations` from up to three completions per project by claim ID. Count each ID once across ticks. The queue derives `corrections` from verified release history. Skip explicitly rejected facts.
+On `done` include available `facts` without delaying completion. The supervisor's `check` returns up to three recent completion `observations` per project. Later facts can fill gaps for the same claim in that report. Skip rejected or conflicting facts. Count each ID once across ticks. The queue derives `corrections` from verified release history.
 
 Use `paused:false` for a verified uninterrupted interval. Include measured `service_messages` and `manual_interventions`, `difficulty` (mechanical, diagnosis, development or complex), and for `accepted:true`, effective `model` slug and measured `tokens` (cached_input, uncached_input, output). Never estimate messages from writes. Supply verified preceding `done_at_ms`, idle eligibility `eligible_since_ms` and actual `started_at_ms`, never bind time. `done_to_start_ms` measures elapsed time. Only `eligible_handoff_ms`, from the later of completion and eligibility, measures potential avoidable wait.
 

@@ -1039,6 +1039,11 @@ class QueueTests(unittest.TestCase):
                          idle_ms=25, done_to_start_ms=10, eligible_handoff_ms=10)
                          for claim in completed[1:]])
         self.assertEqual(rows[-1], dict(id="b", original="a", repeated="call"))
+        extra = dict(id=owner["claim"], paused=False, accepted=True, model="custom", tokens={"cached_input": 5})
+        enriched = self.send("check", **check, report_facts=[extra])["observations"]
+        self.assertEqual(enriched[-1]["tokens"], {"output": 1, "cached_input": 5})
+        for conflict in (dict(extra, model="other"), dict(extra, tokens={"output": 8, "cached_input": 5})):
+            self.assertEqual(self.send("check", **check, report_facts=[conflict])["observations"], rows[:-1])
         for rejected in ([dict(first, accepted=False, service_messages=9), second],
                          [first, dict(second, accepted=False)]):
             self.assertEqual(self.send("check", **check, report_facts=rejected)["observations"], rows[:-1])
@@ -1047,6 +1052,21 @@ class QueueTests(unittest.TestCase):
                 first, dict(second, **change)])["observations"], rows[:-1])
         self.send("pause", decision="stop")
         self.assertNotIn("observations", self.send("check", **check))
+
+    def test_late_usage_completes_one_observation_without_rewriting_history(self):
+        owner = self.start()
+        release = dict(revision="a", deployed="a", verified=True, proof="live", required=[],
+                       skip_reason="internal")
+        self.send("settle", **owner, evidence="live", release=release)
+        self.send("done", **owner, evidence="accepted", release=release)
+        before = self.db.read_bytes()
+        late = dict(id=owner["claim"], paused=False, accepted=True, model="m",
+                    tokens={"output": 7}, corrections=90)
+        check = dict(role="supervisor", report_facts=[late])
+        for _ in range(2):
+            self.assertEqual(self.send("check", **check)["observations"], [
+                dict(id=owner["claim"], corrections=0, model="m", tokens={"output": 7})])
+        self.assertEqual(self.db.read_bytes(), before)
 
     def test_done_does_not_store_free_text_or_rejected_facts(self):
         self.enroll()
