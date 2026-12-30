@@ -62,8 +62,12 @@ while [ "$#" -gt 0 ]; do
   if [ "$rc" -ne 0 ]; then
     flush_output
     {
-      printf '\n--- gate %s failed (exit %d): last 40 lines of %s ---\n' "$name" "$rc" "$logf"
-      tail -n 40 "$logf"
+      printf '\n--- gate %s failed (exit %d): excerpt from %s ---\n' "$name" "$rc" "$logf"
+      # A diagnostic can scroll out of the tail. Keep the original log intact.
+      if ! grep -ainE -m 1 -B 2 -A 3 '(^|[^[:alnum:]_])(error|fatal|fail(ed)?|panic|traceback)([^[:alnum:]_]|$)' "$logf" |
+        cut -c 1-300; then
+        tail -n 6 "$logf" | cut -c 1-300
+      fi
     } >&2
     exit 1
   fi

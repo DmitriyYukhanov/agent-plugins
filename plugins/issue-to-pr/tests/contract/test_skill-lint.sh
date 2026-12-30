@@ -328,3 +328,19 @@ test_diagnosis_and_state_checks_stay_in_the_workflow() {
   assert_contains "$build" 'closest safe check'
   assert_contains "$review" 'untested assumption'
 }
+
+test_resolve_checks_existing_work_before_setup() {
+  local resolve
+  resolve=$(skill_step Resolve | tr '\n' ' ')
+  assert_contains "$resolve" 'each acceptance criterion'
+  assert_contains "$resolve" 'target SHA'
+  assert_contains "$resolve" 'without a worktree'
+  assert_contains "$resolve" 'only the gaps'
+  assert_contains "$resolve" 'uncertain'
+  assert_contains "$(skill_step Gates)" 'matching inputs'
+  local exception
+  exception=$(sed -n '/^For a fresh Step 1/,/^$/p' "$(references_dir)/headless.md")
+  assert_contains "$exception" 'plain marker'
+  assert_contains "$exception" 'fresh owner queue'
+  assert_contains "$exception" 'current cycle'
+}

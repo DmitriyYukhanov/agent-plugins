@@ -5,6 +5,12 @@ All notable changes to the **issue-to-pr** plugin will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.15.0] - 2026-12-30
+
+### Changed
+- Skip setup and PR creation when the target already meets every acceptance criterion.
+- Show a short excerpt around the first likely failure and keep the full log available.
+
 ## [9.14.1] - 2026-12-26
 
 ### Removed

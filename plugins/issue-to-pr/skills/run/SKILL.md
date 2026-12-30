@@ -79,6 +79,15 @@ the main checkout**, never a worktree, following `R/configuration.md`: the repo,
 `<BASE>` and `<START_POINT>`, the gate commands, and the issue
 you claim. Carry those values with you: the worktree has no copy of the config.
 
+For fresh work, after headless re-entry when applicable, check each acceptance criterion against
+the current remote target SHA, relevant checks and linked PRs before Step 1. Read files at that
+SHA, even in a dirty checkout. A PR alone proves nothing about the current target. For example,
+check the requested command under Usage, not just the heading. If every criterion has evidence,
+confirm the target is still current, report the SHA and proof per criterion and finish without a worktree,
+branch, dependency install or PR. Follow existing issue closure rules and clean up early scratch files.
+For partial matches implement only the gaps and verify the whole outcome. If evidence is stale or
+uncertain, continue normal verification. Never skip recovery or an existing run.
+
 **1. Worktree.** Pick `TIER` against `R/judgment.md`: `standard` unless the issue's signals say
 otherwise, `--tier` pins it; too large for one PR → split into issues first, each its own run.
 Then, from the main checkout, with `<prefix>` either `feat` or `fix`, `git worktree add
@@ -144,9 +153,12 @@ because `gates.sh` runs it through `bash -c`. Unresolvable ⇒ use the checkpoin
 `R/judgment.md`. Then
 `S/gates.sh typecheck '<typecheck_cmd>' test '<test_cmd>'` (+ `visual '<visual_cmd>'` for UI):
 substitute each literal command, enclosing it in single quotes and escaping any `'` as `'\''`
-so it reaches `bash -c` unchanged. It stops at the first
-red gate and prints that gate's last 40 lines; never judge a gate from an ad-hoc command, only this
-one surfaces the real failure. Red ⇒ STOP and fix.
+so it reaches `bash -c` unchanged. Judge gates only by this run. Red ⇒ STOP and fix.
+For long commands, return the exit code, outcome, first likely error with context and full log path.
+Gates show a short tail if no diagnostic matches. Read only the slices needed to verify the cause.
+Reuse results only for matching inputs when project rules allow it. Run every required gate
+and refresh the receipt on the final commit. Once acceptance and required checks pass, report
+unrelated findings separately and finish the remaining delivery steps without expanding scope.
 
 **6. Review and harden.** Review the complete diff and callers at the tier's depth and pass cap,
 using `R/companions.md`. Reviewers report findings with `path:line`, impact and evidence; only
