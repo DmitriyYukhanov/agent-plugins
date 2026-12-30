@@ -57,7 +57,12 @@ merge" become comments on the issue, labels (`agent:*`) carry the state, and the
 merges on its own, unless the issue already stopped once, the diff touches `human_paths`, or
 configured `auto_merge_limits` require owner review.
 
-- **Isolated per task.** Each run cuts its branch inside a dedicated
+- **Check existing work first.** If the target already meets every criterion, the run shows
+  the commit and evidence for each one and skips setup and PR creation. Partial matches narrow
+  the work. Missing evidence calls for normal verification.
+- **Short failure logs.** Gates show the first likely error with nearby lines or the last six
+  lines, capped at 300 characters each. Use the printed log path for details before rerunning.
+- **Isolated per task.** Each change cuts its branch inside a dedicated
   `../<repo>-worktrees/issue-<N>` git worktree, so several local agents can drive different
   issues in the same clone without clashing.
 - **Scaled by tier.** Trivial, standard or complex (`--tier` overrides). Research depth,

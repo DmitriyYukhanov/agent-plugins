@@ -175,3 +175,23 @@ test_gates_a_failed_rerun_revokes_the_previous_green_receipt() {
   assert_contains "$ERR" latest-failure
   [ ! -e "$(receipt_file "$REPO" feat/issue-6-x)" ] || fail "failed rerun kept the prior green receipt"
 }
+
+test_gates_show_early_error_and_keep_full_log() {
+  gates_repo
+  run_script gates.sh build 'echo before; echo "error: missing file"; echo after; seq 100; echo end-of-log; exit 9'
+  assert_rc 1
+  assert_key "$OUT" GATE_BUILD_EXIT 9
+  assert_contains "$ERR" before
+  assert_contains "$ERR" 'error: missing file'
+  assert_contains "$ERR" after
+  assert_not_contains "$ERR" end-of-log
+  assert_contains "$(cat "$(run_dir_of "$REPO" feat/issue-6-x)/logs/build.log")" end-of-log
+}
+
+test_gates_bound_unrecognized_long_lines() {
+  gates_repo
+  run_script gates.sh build 'printf "%10000s\n" x; echo final-detail; exit 2'
+  assert_rc 1
+  assert_contains "$ERR" final-detail
+  [ "${#ERR}" -lt 2000 ] || fail "long line escaped the excerpt"
+}

@@ -54,7 +54,14 @@ Whoever starts a run sets `agent:running` and clears the rest in one edit:
 A dispatcher makes it before it launches you; Step 0 makes it when the issue lacks
 `agent:running`, so a run launched by hand needs no label first.
 
-You leave `agent:running` only through a state comment on the issue, always the issue (a PR
+For a fresh Step 1 start, including a fresh owner queue after `done`, apply the Step 0 acceptance
+check only if the current cycle has no unfinished work or recovery.
+If the target already satisfies every criterion, post the evidence on the issue
+with the plain marker `<!-- issue-to-pr -->`. Verify the post before removing `agent:running`.
+Preserve any new queue label and end the turn. This exception records no merge, creates no
+`done` state and grants no permission to close the issue or run post-merge actions.
+
+Otherwise you leave `agent:running` only through a state comment on the issue, always the issue (a PR
 comment may link to it). Post the state comment first, then flip:
 `gh issue edit <N> --add-label agent:<state> --remove-label agent:running`. **End the turn after
 every flip out of `agent:running`** and do not poll GitHub: an owner reply starts a fresh run
