@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.29.0] - 2026-12-30
+
+### Changed
+
+- Record the next step and any blocker in structured YIELD handoffs.
+- Let owners answer decision and acceptance questions in chat or on a card.
+
+### Fixed
+
+- Flag missing or stale chat indicators before pausing automation.
+
 ## [1.28.0] - 2026-12-30
 
 ### Changed

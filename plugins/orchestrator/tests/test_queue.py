@@ -153,6 +153,23 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(done["mismatches"], [])
         self.send("indicate", **evidence, reject=True)
 
+    def test_before_pause_requires_current_titles_and_resolved_discrepancies(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        owner = self.assign(release=False)
+        check = dict(role="controller", before_pause=True, generation=self.generation)
+        self.send("check", **check, reject=True)
+        for marks in ({}, {"work": "🟢"}):
+            self.assertEqual(self.send("check", **check, marks=marks)["pending_titles"], ["work"])
+        wait = {"work": dict(claim=owner["claim"], evidence="question")}
+        observed = self.send("check", **check, marks={"work": "🔴"}, owner_waits=wait)
+        self.assertEqual(observed["pending_titles"], ["work"])
+        self.send("indicate", **owner, status="owner", evidence="question")
+        self.send("check", **check, marks={"work": "🔴"}, reject=True)
+        check["generation"] = self.generation
+        self.assertEqual(self.send("check", **check, marks={"work": "🟢"})["pending_titles"], ["work"])
+        self.assertEqual(self.send("check", **check, marks={"work": "🔴"})["pending_titles"], [])
+
     def test_check_green_rechecks_follow_yield_and_done_without_writing(self):
         green = "🟢"
         self.enroll()
@@ -196,6 +213,35 @@ class QueueTests(unittest.TestCase):
                 "z-worker": green, "a-worker": "", "unbound": green,
             }))
 
+    def test_yield_message_requires_verified_reason_and_direct_write_rechecks(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        worker = self.assign(release=False)
+        scope = dict(kind="check", operation="verify", target="lab")
+        for request, (reason, mark) in enumerate((
+                ("dependency", "🟡"), ("scope", "?"), ("pause", "?"), ("local", "?"), (None, "?")
+        ), 1):
+            self.send("request", **worker, request=request, **scope)
+            grant = self.send("grant", **worker, request=request)["slot"]["grant"]
+            self.assertEqual(self.send("check", role="controller")["indicators"], {"work": "🟢"})
+            details = dict(request=request, grant=grant, evidence="stop", next_condition="owner approval")
+            message = dict(worker, host="work", event="YIELD")
+            if request == 1:
+                before = self.send("status")
+                for bad in ({}, {"yield_reason": "unknown"}, {"yield_reason": "owner"},
+                            {"yield_reason": "local", "owner_wait": "question"}):
+                    self.assertIn("yield_reason", self.send("message", **message, details=details | bad, reject=True))
+                    if bad:
+                        self.send("yield", **worker, **details, **bad, reject=True)
+                self.assertEqual(before, self.send("status"))
+            if reason:
+                details["yield_reason"] = reason
+                self.send("message", **message, details=details)
+            result = self.send("yield", **worker, **details, brief=True)
+            self.assertEqual(result["yield_recheck"], {"work": mark})
+            self.assertEqual(self.send("check", role="controller")["indicators"], {"work": mark})
+        self.assertNotIn("yield_recheck", self.send("status")["board"])
+
     def test_yield_records_owner_wait_atomically_and_validates_replacement(self):
         self.enroll()
         self.send("resume", decision="go")
@@ -212,7 +258,11 @@ class QueueTests(unittest.TestCase):
                 self.send("yield", **(event | invalid), reject=True)
         self.assertEqual(self.send("status"), before)
 
+        self.send("message", **worker, host="work", event="YIELD",
+                  details=dict(request=1, grant=grant, evidence="handoff",
+                               owner_wait="question-1", next_condition="answer"))
         result = self.send("yield", **event)
+        self.assertEqual(result["yield_recheck"], {"work": "🔴"})
         self.assertIsNone(result["slot"])
         self.assertEqual(result["workers"][worker["issue"]]["indicator"],
                          {"status": "owner", "evidence": "question-1"})
@@ -222,6 +272,9 @@ class QueueTests(unittest.TestCase):
         grant = self.send("grant", **worker, request=2)["slot"]["grant"]
         next_question = dict(event, grant=grant, owner_wait="question-2")
         before = self.send("status")
+        for invalid in ("", None, " question", []):
+            self.send("yield", **dict(next_question, owner_wait=invalid, yield_reason="owner"),
+                      resolved="question-1", reject=True)
         self.send("yield", **next_question, reject=True)
         self.send("yield", **next_question, resolved="old", reject=True)
         self.assertEqual(self.send("status"), before)
@@ -234,7 +287,8 @@ class QueueTests(unittest.TestCase):
                                                    generation=self.generation))
         self.send("done", **worker, request=2, evidence="done", resolved="question-1", reject=True)
         current = {"status": "owner", "evidence": "question-2"}
-        for request, pause, owner in ((3, True, {"owner_wait": "question-2"}), (4, False, {})):
+        for request, pause, owner in ((3, True, {"owner_wait": "question-2"}), (4, False, {}),
+                                      (5, False, {"yield_reason": "dependency"})):
             self.send("request", **worker, request=request, **scope)
             grant = self.send("grant", **worker, request=request)["slot"]["grant"]
             if pause:
@@ -242,6 +296,7 @@ class QueueTests(unittest.TestCase):
                 self.send("yield", **worker, grant=grant, evidence="handoff", owner_wait="question-3",
                           resolved="question-2", reject=True)
             result = self.send("yield", **worker, grant=grant, evidence="handoff", **owner)
+            self.assertEqual(result["yield_recheck"], {"work": "🔴"})
             self.assertEqual(result["paused"], pause)
             self.assertEqual(result["workers"][worker["issue"]]["indicator"], current)
             if pause:
@@ -571,6 +626,10 @@ class QueueTests(unittest.TestCase):
         other = self.assign("org/repo#3", "next", False)
         self.send("done", **owner, evidence="done")
         self.assertNotIn("signals", self.send("check", role="controller"))
+        self.send("request", **other, request=1, kind="check", operation="verify", target="lab")
+        grant = self.send("grant", **other, request=1)["slot"]["grant"]
+        self.send("yield", **other, request=1, grant=grant, yield_reason="dependency", evidence="blocked")
+        self.assertEqual(self.send("check", role="controller").get("signals"), ["check_next_plan"])
         self.send("indicate", **other, status="dependency", evidence="blocked")
         for role in ("controller", "supervisor"):
             self.assertEqual(self.send("check", role=role)["signals"], ["check_next_plan"])
@@ -762,7 +821,7 @@ class QueueTests(unittest.TestCase):
                                                 details=done_details, reject=True))
         self.assertIn("policy changed", self.send("done", **owner, **done_details, reject=True))
         self.send("message", **owner, host="work", event="YIELD",
-                  details=dict(done_details, next_condition="a new decision"))
+                  details=dict(done_details, next_condition="a new decision", yield_reason="scope"))
         profile.write_text(original)
         state = self.send("done", **owner, **done_details)
         self.assertIsNone(state["slot"])
@@ -785,7 +844,7 @@ class QueueTests(unittest.TestCase):
         self.send("request", **other, request=2, kind="check", **scope)
         details = dict(request=1, grant=held["grant"], evidence="stage-stopped")
         self.send("message", **owner, host="work", event="YIELD",
-                  details=dict(details, next_condition="a new grant"))
+                  details=dict(details, next_condition="a new grant", yield_reason="dependency"))
         self.send("settle", **owner, grant=held["grant"], evidence="safe", series_step="smoke")
         self.send("done", **owner, **details, reject=True)
         self.send("yield", **owner, **details)
@@ -801,7 +860,7 @@ class QueueTests(unittest.TestCase):
             self.assertIn("Unconfirmed", self.send("series_start", **held, host="work", step=step, reject=True))
         details = dict(request=1, grant=held["grant"], evidence="uncertain")
         self.send("message", **owner, host="work", event="YIELD",
-                  details=dict(details, next_condition="independent reconciliation"))
+                  details=dict(details, next_condition="independent reconciliation", yield_reason="dependency"))
         self.send("message", **owner, host="work", event="DONE", details=details, reject=True)
         self.send("yield", **owner, **details, reject=True)
         self.assertIn("reconciliation", self.send("settle", **owner, grant=held["grant"],

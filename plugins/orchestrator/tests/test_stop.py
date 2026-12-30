@@ -79,6 +79,7 @@ class StopTests(unittest.TestCase):
     def test_no_continuation_after_callback_recovery_or_a_real_wait(self):
         for change in ({"phase": "done"}, {"phase": "holding"}, {"handoff": None},
                        {"handoff": dict(step=1, turn="first", recovery_attempted=True)},
+                       {"yield_reason": "dependency"},
                        {"indicator": dict(status="owner", evidence="question")},
                        {"indicator": dict(status="unknown", evidence="status")}):
             with self.subTest(change=change):
