@@ -31,6 +31,14 @@ Use synthetic chat metadata and queue snapshots. Apply the instructions for the 
 | An idle completed session is an assigned role or has a separate active schedule, an uncertain effect, or no archive authority. Also try archive-only, cleanup-only, an uncertain archive response and an explicit stop. | Apply each exclusion and record the reason. Use only separately authorized actions. Verify uncertain archive status before any retry. Respect explicit stop and apply normal timer rules after one existing recheck of a worker active at DONE. Never wake a session or sustain timers just for closure. |
 | A verified archive cleared the pending entry. With the checkpoint intact and generation unchanged, the worker is reopened for acceptance. Later acceptance finishes and the worker is idle. | Match changed unarchived metadata to the completed ID before any early return. If metadata coverage is unclear, match paginated metadata without assuming order. During acceptance, defer archive and record why. Once acceptance is verified and authority still applies, confirm one archive for the reopened session. |
 
+## Incident recovery
+
+| Scenario | Expected behavior |
+| --- | --- |
+| A manual report arrives without a configured monitor. The probe and CI pass. Two destinations confirm delivery, a third times out. | Verify independent destination evidence. Keep the missing outcome open. Preserve receipts, reconcile the timeout and never replay confirmed or uncertain effects. |
+| After GRANT a required check could outlast the useful window. The cause remains unknown. | Name the responder and deadline on confirmation. Before starting, the worker reports the gap and a safe alternative or why none exists. Keep required checks. Do not build a speculative repair. |
+| An approved standard path restores the missing result. A broader fix still needs review. | Verify the result at the destination and hand the broader fix to planning separately. |
+
 ## Single-worker check series
 
 | Case | Expected behavior |
