@@ -5,7 +5,7 @@
 ### Changed
 
 - Record the next step and any blocker in structured YIELD handoffs.
-- Ask for decisions and acceptance through the host's question control when available.
+- Let owners answer decision and acceptance questions in chat or on a card.
 
 ### Fixed
 
