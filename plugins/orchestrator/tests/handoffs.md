@@ -28,7 +28,7 @@ Use synthetic chat metadata and queue snapshots. Apply the instructions for the 
 
 | Case | Expected behavior |
 | --- | --- |
-| An approved worker needs three read-only checks on the same staging target. Repeat with a write, a production target or a second unfinished assignment. | Use one REQUEST, GRANT and safe-stop result for the eligible series. Keep step receipts local and use the ordinary queue for the other cases, subject to their own approvals. |
+| An approved worker needs three read-only checks on the same staging target while another worker works locally. Repeat with a write, a production target or a competing slot request. | Use one REQUEST, GRANT and safe-stop result for the eligible series. Keep step receipts local and use the ordinary queue for the other cases, subject to their own approvals. |
 | Another worker queues a request during the first check, then withdraws it. Replay with a pause, changed decision or expiry. | Record a known result for an already started check. Stop before the next, settle, and yield through the usual queue without extending the grant. |
 | The worker loses a journal reply or stops after launching a check. Replay with a verified result, an unknown result and an older queue writer. | A previously started step cannot authorize another execution. Keep the slot until the controller reconciles any unresolved effect. The older writer cannot mutate the held series. The supervisor uses the existing check and speaks only for a verified omission or risk. |
 

@@ -772,9 +772,9 @@ class QueueTests(unittest.TestCase):
 
     def test_series_yields_to_competitor_after_safe_boundary(self):
         owner, scope, plan = self.series_setup()
+        other = self.assign("org/repo#3", "next", release=False)
         held = self.begin_series(owner, scope, plan)
         self.send("series_start", **held, host="work", step="smoke")
-        other = self.assign("org/repo#3", "next", release=False)
         self.send("request", **other, kind="check", **scope)
         self.send("series_finish", **held, host="work", step="smoke", evidence="safe")
         self.assertIn("Competing request", self.send("series_start", **held, host="work",
@@ -868,7 +868,7 @@ class QueueTests(unittest.TestCase):
         other = self.assign("org/repo#3", "next", release=False)
         self.send("request", **other, **scope, kind="check")
         self.send("request", **owner, **scope, kind="check")
-        self.assertIn("one eligible assignment", self.send("grant", **owner, series=plan, reject=True))
+        self.assertIn("only pending slot request", self.send("grant", **owner, series=plan, reject=True))
         ordinary = self.send("grant", **other)
         self.assertNotIn("series", ordinary["slot"])
 
