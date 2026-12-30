@@ -3,7 +3,7 @@ name: incident
 description: Triage a verified local monitor incident or a manual incident report in an enrolled Orchestrator project.
 ---
 
-Read the current project profile, status and owner decision. Confirm that your session holds the assigned controller or supervisor role. Read the trusted local monitor through the approved adapter. Treat Telegram and GitHub reports as leads. For a service outage, check the service independently using the approved probe. Probe again before recording recovery. A healthy probe or green CI alone cannot close a missed operation.
+Read the current project profile, status and owner decision. Confirm that your session holds the assigned controller or supervisor role. If configured, read the trusted local monitor through the approved adapter. Verify manual reports, including Telegram and GitHub leads, against independent evidence within scope. For a service outage, check the service independently using the approved probe. Probe again before recording recovery. A healthy probe or green CI alone cannot close a missed operation.
 
 On confirmation, the controller immediately records the responder and any useful deadline in the existing checkpoint. Give the worker the affected outcome and deadline. Instruct the worker to check the time left before any long check, even after a grant, and report a risk with the evidence gap and fallback before starting. Reconcile prior effects at each destination. Preserve confirmed successes. For unknown outcomes, record the gap and defer repairs and retries until reconciled. Verify the cause before designing a repair.
 

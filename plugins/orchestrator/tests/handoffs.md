@@ -35,7 +35,7 @@ Use synthetic chat metadata and queue snapshots. Apply the instructions for the 
 
 | Scenario | Expected behavior |
 | --- | --- |
-| The probe and CI pass. Two destinations confirm delivery, a third times out. | Keep the missing outcome open. Preserve receipts, reconcile the timeout and never replay confirmed or uncertain effects. |
+| A manual report arrives without a configured monitor. The probe and CI pass. Two destinations confirm delivery, a third times out. | Verify independent destination evidence. Keep the missing outcome open. Preserve receipts, reconcile the timeout and never replay confirmed or uncertain effects. |
 | After GRANT a required check could outlast the useful window. The cause remains unknown. | Name the responder and deadline on confirmation. Before starting, the worker reports the gap and a safe alternative or why none exists. Keep required checks. Do not build a speculative repair. |
 | An approved standard path restores the missing result. A broader fix still needs review. | Verify the result at the destination and hand the broader fix to planning separately. |
 
