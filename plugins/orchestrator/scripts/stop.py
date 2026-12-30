@@ -8,7 +8,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from queue import field, profile, run, state_schema
+from queue import field, handoff_waiting, profile, run, state_schema
 
 
 def should_continue(event, db):
@@ -33,7 +33,7 @@ def should_continue(event, db):
     if (state["schema"] != state_schema(state) or state["paused"] is not False
             or state["slot"] is not None or worker["phase"] != "local"
             or worker.get("indicator", {}).get("status") not in (None, "working")
-            or worker.get("acceptance_yield_reason") in ("pause", "scope", "dependency", "owner")):
+            or handoff_waiting(worker)):
         return False
     handoff = worker.get("handoff")
     if not isinstance(handoff, dict) or handoff.keys() != {"step", "turn"}:

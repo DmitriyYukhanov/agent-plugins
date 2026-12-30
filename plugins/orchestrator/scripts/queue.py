@@ -167,6 +167,14 @@ def record_criteria(worker, event, *, amend=False):
 
 
 def acceptance_handoff(state, worker, slot, event):
+    owner_wait = (identifier(event.get("owner_wait")) or
+                  worker.get("indicator", {}).get("status") == "owner")
+    reason = event.get("yield_reason", "owner" if owner_wait else None)
+    if event["action"] == "yield":
+        if "yield_reason" in event:
+            require(reason in ("local", "pause", "scope", "dependency", "owner"), "Invalid yield_reason")
+        require(reason != "owner" or owner_wait, "Owner yield_reason requires owner_wait")
+        require("owner_wait" not in event or reason == "owner", "Conflicting owner_wait and yield_reason")
     if "acceptance" not in worker:
         require(not event.keys() & {"criteria", "criterion_evidence", "reset"},
                 "Declare acceptance criteria first")
@@ -180,12 +188,7 @@ def acceptance_handoff(state, worker, slot, event):
         require(not missing, "Acceptance missing criteria: " + ", ".join(missing))
         return
 
-    owner_wait = (identifier(event.get("owner_wait")) or
-                  worker.get("indicator", {}).get("status") == "owner")
-    default_reason = "owner" if owner_wait else None
-    reason = event.get("yield_reason", default_reason)
-    require(reason in ("local", "pause", "scope", "dependency") or (reason == "owner" and owner_wait),
-            "Record yield_reason. Acceptance missing criteria: " + ", ".join(missing))
+    require(reason, "Record yield_reason. Acceptance missing criteria: " + ", ".join(missing))
     conditions = field(event, "conditions") if reason == "local" else None
     worker["acceptance_yield_reason"] = reason
     previous = worker.pop("acceptance_attempt", {})
@@ -239,6 +242,7 @@ def close_handoff(worker, event):
 
 def handoff_waiting(worker):
     return (worker.get("indicator", {}).get("status") in ("owner", "dependency", "deferred")
+            or worker.get("yield_reason") == "dependency"
             or worker.get("acceptance_yield_reason") in ("owner", "dependency", "scope", "pause"))
 
 
@@ -376,6 +380,7 @@ def transition(state, event, now, *, host_actor=None):
                                  "evidence": worker.get("evidence")},
                     "Verify the current acceptance wait as controller")
             worker.pop("acceptance_yield_reason")
+        worker.pop("yield_reason", None)
         worker["indicator"] = indicator
         if status != "working":
             worker.pop("acceptance_attempt", None)
@@ -452,6 +457,7 @@ def transition(state, event, now, *, host_actor=None):
         if worker.get("indicator", {}).get("status") == "working":
             worker.pop("indicator")
         worker.pop("acceptance_yield_reason", None)
+        worker.pop("yield_reason", None)
         worker.update(phase="waiting", request=request, kind=kind, operation=field(event, "operation"),
                       target=field(event, "target"))
         if slot and "series" in slot and not owns:
@@ -574,6 +580,7 @@ def transition(state, event, now, *, host_actor=None):
                     if len(observation) > 1:
                         state["observations"] = state.get("observations", [])[-2:] + [observation]
                 worker.pop("post_release", None)
+                worker.pop("yield_reason", None)
                 worker.pop("indicator", None)
                 worker.pop("resolved_owner_waits", None)
                 close_handoff(worker, event)
@@ -592,6 +599,8 @@ def transition(state, event, now, *, host_actor=None):
                     worker["indicator"] = {"status": "owner", "evidence": question}
                 elif previous.get("status") == "working":
                     worker.pop("indicator")
+                if event.get("yield_reason") == "dependency" and "acceptance_yield_reason" not in worker:
+                    worker["yield_reason"] = "dependency"
             if owns:
                 state["slot"] = None
     else:
@@ -699,8 +708,7 @@ def queue_signals(state, now):
         if any(w["phase"] == "waiting" for w in pending):
             return ["waiting_with_free_slot"]
         if len(pending) < len(workers) and all(
-                w["phase"] == "local" and w.get("indicator", {}).get("status")
-                in ("owner", "deferred", "dependency") for w in pending):
+                w["phase"] == "local" and handoff_waiting(w) for w in pending):
             return ["check_next_plan"]
     return []
 
@@ -719,7 +727,8 @@ def queue_indicators(state, now):
             mark = INDICATOR_MARKS[status]
         elif slot and session == slot["worker"]:
             mark = INDICATOR_MARKS["working"] if slot["expires"] > now else "?"
-        elif worker["phase"] == "waiting":
+        elif (worker["phase"] == "waiting" or worker.get("yield_reason") == "dependency"
+              or worker.get("acceptance_yield_reason") == "dependency"):
             mark = INDICATOR_MARKS["dependency"]
         else:
             mark = INDICATOR_MARKS.get(status, "?")
@@ -1115,6 +1124,9 @@ def format_message(event, identity, state, worker, slot, controller, host_actor)
                 # The receiver still registers the verified expect before acting on this callback.
                 proposed.pop("step")
             transition(state, proposed, now)
+        if kind == "YIELD":
+            require("yield_reason" in data or "owner_wait" in data,
+                    "Supply a verified yield_reason or owner_wait before sending YIELD")
     payload = dict(identity, **data, event=kind, generation=state["generation"])
     return {"message": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
 
@@ -1188,6 +1200,14 @@ def run(event, path, *, host_actor=None):
                 )
                 if green_rechecks:
                     result["green_rechecks"] = green_rechecks
+        if event.get("before_pause"):
+            require(state and type(event.get("generation")) is int
+                    and event["generation"] == state["generation"] and "marks" in event,
+                    "Before pausing, check current generation and observed marks")
+            pending = indicators.keys() - marks.keys()
+            for key in ("mismatches", "green_rechecks", "owner_rechecks", "handoff_mark_rechecks"):
+                pending.update(result.get(key, ()))
+            result["pending_titles"] = sorted(pending)
         signals = queue_signals(state, now)
         if signals:
             result["signals"] = signals
@@ -1272,6 +1292,9 @@ def run(event, path, *, host_actor=None):
             state.update(generation=event["generation"] + 1, schema=state_schema(state),
                          updated=now, version=VERSION)
             db.execute("INSERT OR REPLACE INTO projects VALUES (?,?)", (name, json.dumps(state)))
+            if action == "yield":
+                session = event["worker"]
+                return dict(state, yield_recheck={session: queue_indicators(state, now)[session]})
         return state
     finally:
         db.close()

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.29.0] - 2026-12-30
+
+### Changed
+
+- Record the next step and any blocker in structured YIELD handoffs.
+- Ask for decisions and acceptance through the host's question control when available.
+
+### Fixed
+
+- Clear stale green chat indicators during routine checks.
+
 ## [1.28.0] - 2026-12-30
 
 ### Changed
