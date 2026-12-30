@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.28.0] - 2026-12-30
+
+### Changed
+
+- Reuse approvals within their scope and ask once per decision across chats.
+
 ## [1.26.0] - 2026-12-30
 
 ### Added

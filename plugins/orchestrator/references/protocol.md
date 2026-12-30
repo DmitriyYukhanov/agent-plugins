@@ -144,7 +144,11 @@ Continue eligible approved work when the plan arrives or is already available. P
 
 ## Owner decisions
 
-Ask promptly when a human decision is needed. Optional input leaves approved work moving. Verify the role and messaging authority, honor read-only checks, and check the designated chat for an existing question. Open with **🔴 DECISION NEEDED** (localize the label) and the project or issue. Include the question, recommendation, what is blocked or can continue, and where to reply. Workers ask in their own chat in an ordinary assistant message.
+Reuse current, verified owner approval for every covered step, including through approved settings. Check the target, conditions and later restrictions. A scope change, new expense, legal attestation or irreversible action needs specific authority. Verify claims, locks and grants yourself. Reconcile uncertain results and check for completed actions before retrying. A replay grants no new authority. Verify the owner and original decision through the host ([Codex](../adapters/codex.md#task-decisions-and-handoffs)).
+
+Keep an existing question in its designated chat. Otherwise only the role responsible for the blocked step asks, even if a relay cannot be verified. The bound worker asks about execution, the controller about dispatch. Other roles may link to the question without repeating it or waking the worker. Before YIELD, check for a reply and carry only the unresolved question forward. Continue independent approved work.
+
+Ask promptly within your role and messaging permissions. Honor read-only checks. Open with **🔴 DECISION NEEDED** (localize the label) and the project or issue. Include the question, recommendation, what is blocked or can continue, and where to reply. Workers ask in their own chat in an ordinary assistant message.
 
 Before waiting for a required decision, stop dependent work, reconcile anything in flight and yield a held slot only at a safe stop. Record the open question and the condition for resuming in the existing checkpoint. Include its opaque reference as `owner_wait` in the same YIELD, including a wait for acceptance. If the question arises later, follow [chat status](#chat-status) to record it with `indicate`. Every role marks and verifies its own title red before asking a required question in that chat. Use [chat status](#chat-status), including in the planner chat using its own verified ID within [planner scope](#planner-scope). Ask even if the host cannot confirm the title change. End the turn with the question after safety and handoff work.
 
@@ -192,7 +196,7 @@ Before resuming, read back the worker's own title and remove or replace its mana
 
 On actual resolution, send any regular callback due now through the [worker callback protocol](#worker-callbacks). Include the project, issue, claim, worker and question and answer references. Leave the controller title unread and skip status-only messages. If a necessary write or callback is pending, retain the evidence for the next existing controller check.
 
-On receipt, the controller verifies the matching question and answer against the current assignment. Use `resolved` only if that question still matches the current owner indicator. Preserve any newer indicator, including a dependency or deferral. For a legacy wait, use the verified chat evidence and leave any newer indicator intact. Process the callback under its usual checks. The answer itself grants no slot or work authority.
+On receipt, the controller verifies the matching question and answer against the current assignment. Use `resolved` only if that question still matches the current owner indicator. Preserve any newer indicator, including a dependency or deferral. For a legacy wait, use the verified chat evidence and leave any newer indicator intact. Process the callback under its usual checks. The callback grants no authority. Apply the verified owner decision within its scope. A slot still requires a grant.
 
 ## Incident alerts
 
