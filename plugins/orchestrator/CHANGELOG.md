@@ -6,6 +6,12 @@
 
 - Reuse approvals within their scope and ask once per decision across chats.
 
+## [1.27.0] - 2026-12-30
+
+### Changed
+
+- Allow a check series while other workers have no pending slot requests.
+
 ## [1.26.0] - 2026-12-30
 
 ### Added
