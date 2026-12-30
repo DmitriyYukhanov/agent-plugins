@@ -9,7 +9,7 @@
 
 ### Fixed
 
-- Clear stale green chat indicators during routine checks.
+- Flag missing or stale chat indicators before pausing automation.
 
 ## [1.28.0] - 2026-12-30
 
