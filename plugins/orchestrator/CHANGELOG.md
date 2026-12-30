@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.30.0] - 2026-12-31
+
+### Changed
+
+- Prioritize incident recovery within the useful window and verify the outcome at the destination.
+
 ## [1.29.0] - 2026-12-30
 
 ### Changed
