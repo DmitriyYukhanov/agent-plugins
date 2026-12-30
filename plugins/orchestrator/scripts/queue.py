@@ -16,6 +16,7 @@ VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["
 INDICATOR_MARKS = {"owner": "🔴", "dependency": "🟡", "deferred": "⚪", "working": "🟢"}
 STOPPED_MARK = "🟠"
 SERIES_STEP_ACTIONS = ("series_start", "series_finish")
+WORKER_ROLES = ("mechanical", "diagnosis", "development", "complex")
 
 
 def require(condition, reason):
@@ -118,6 +119,9 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Older writers can bind a session without verifying its launch settings.
+    if any("launch" in w for w in state["workers"].values()):
+        return 8
     # Older controllers could renew an aborted grant before the worker yields.
     if "aborted" in (state["slot"] or {}):
         return 7
@@ -377,6 +381,10 @@ def transition(state, event, now, *, host_actor=None):
     if action == "bind":
         require(worker["phase"] == "launching" and session not in state["roles"].values()
                 and all(w.get("worker") != session for w in workers.values()), "Already bound")
+        if "launch" in worker:
+            observed = dict(model=field(event, "observed_model"), thinking=field(event, "observed_effort"))
+            require(observed == worker["launch"], "Worker model or effort differs from claim")
+            del worker["launch"]
         worker.update(worker=session, phase="local")
         return state
     require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
@@ -849,7 +857,7 @@ def report_signals(records):
         for key in ("manual_interventions", "service_messages"):
             if type(record.get(key)) is int and record[key] >= 0:
                 result[key] = record[key]
-        if record.get("difficulty") in ("mechanical", "diagnosis", "development", "complex"):
+        if record.get("difficulty") in WORKER_ROLES:
             result["difficulty"] = record["difficulty"]
         model, tokens = record.get("model"), record.get("tokens")
         if "usage" in record and record.get("accepted") is True:
@@ -1324,6 +1332,14 @@ def run(event, path, *, host_actor=None):
                     configured = profile(event, path.parent)
                     require_series_policy(slot, configured)
             state = transition(state, event, now, host_actor=host_actor)
+            if action == "claim" and host_actor:
+                role = event.get("difficulty", "development")
+                require(role in WORKER_ROLES, "Invalid worker difficulty")
+                model, thinking = configured["settings"]["models"][role]
+                require(identifier(model), "Invalid Codex worker model")
+                require(thinking in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
+                        "Unsupported Codex thinking level")
+                state["workers"][event["issue"].casefold()]["launch"] = dict(model=model, thinking=thinking)
             if event["action"] == "grant" and "series" in event:
                 state["slot"]["series_policy_digest"] = policy_digest(configured["policy"])
                 db.execute("CREATE TABLE IF NOT EXISTS series_steps(project TEXT NOT NULL, "

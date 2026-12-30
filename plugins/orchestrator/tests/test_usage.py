@@ -26,7 +26,7 @@ class DelegatedUsageTests(unittest.TestCase):
         self.send("resume", decision="go", decision_at=1)
         claimed = self.send("claim", issue="org/repo#2", release_required=False)
         self.owner = dict(issue="org/repo#2", worker="worker", claim=claimed["workers"]["org/repo#2"]["claim"])
-        self.send("bind", **self.owner)
+        self.send("bind", **self.owner, observed_model="gpt-6.3-astra", observed_effort="medium")
 
     def send(self, action, **fields):
         event = dict(action=action, actor="control", project="board", generation=self.generation, **fields)

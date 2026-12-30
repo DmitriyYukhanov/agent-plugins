@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "scripts" / "queue.py"
+DEVELOPMENT = dict(observed_model="gpt-6.3-astra", observed_effort="medium")
 
 
 class QueueTests(unittest.TestCase):
@@ -318,7 +319,7 @@ class QueueTests(unittest.TestCase):
         claimed = self.send("claim", issue=issue, release_required=False, revision=revision,
                             criteria={"smoke": "Run smoke"})
         worker = dict(issue=issue, worker="work", claim=claimed["workers"][issue]["claim"])
-        self.send("bind", **worker)
+        self.send("bind", **worker, **DEVELOPMENT)
 
         scope = dict(kind="check", operation="verify", target="lab")
         self.send("request", **worker, **scope)
@@ -730,7 +731,7 @@ class QueueTests(unittest.TestCase):
     def assign(self, number="org/repo#2", worker="work", release=True):
         state = self.send("claim", issue=number, release_required=release)
         identity = dict(issue=number, worker=worker, claim=state["workers"][number]["claim"])
-        self.send("bind", **identity)
+        self.send("bind", **identity, **DEVELOPMENT)
         return identity
 
     def start(self):
@@ -765,6 +766,7 @@ class QueueTests(unittest.TestCase):
         owner, scope, plan = self.series_setup()
         held = self.begin_series(owner, scope, plan)
         grant = held["grant"]
+        self.check_pending_launch_schema(6)
         before = self.send("status")["board"]
         grant_message = self.send("message", **owner, event="GRANT",
                                   details=dict(authority="approval", stop_condition="new risk"))
@@ -992,6 +994,61 @@ class QueueTests(unittest.TestCase):
         result = self.send("yield", **held, evidence="safe")
         self.assertIsNone(result["slot"])
 
+    def check_pending_launch_schema(self, slot_schema):
+        pending = self.send("claim", issue="other", release_required=False)
+        self.assertEqual(pending["schema"], 8)
+        bound = self.send("bind", issue="other", claim=pending["workers"]["other"]["claim"],
+                          worker="other", **DEVELOPMENT)
+        self.assertEqual(bound["schema"], slot_schema)
+
+    def test_codex_claim_pins_launch_until_verified_bind(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        claim = dict(issue="App#2", release_required=False)
+        before = self.send("status")
+        self.send("claim", **claim, difficulty="controller", reject=True)
+        for pair in (["custom", "normal"], [" custom", "medium"]):
+            self.send("claim", **claim, task={"models": {"development": pair}}, reject=True)
+        self.assertEqual(self.send("status"), before)
+        pending = self.send("claim", **claim)
+        worker = pending["workers"]["app#2"]
+        self.assertEqual(worker["launch"], {"model": "gpt-6.3-astra", "thinking": "medium"})
+        self.assertEqual(pending["schema"], 8)
+        owner = dict(issue="app#2", worker="work", claim=worker["claim"])
+        for observed in ({}, {"observed_effort": "medium"}, {"observed_model": "gpt-6.3-astra"},
+                         dict(observed_model="terra", observed_effort="low"),
+                         dict(observed_model="terra", observed_effort="medium"),
+                         dict(observed_model="gpt-6.3-astra", observed_effort="low")):
+            with self.subTest(observed=observed):
+                self.send("bind", **owner, **observed, reject=True)
+        self.assertEqual(self.send("status")["board"], pending)
+        bound = self.send("bind", **owner, **DEVELOPMENT)
+        self.assertNotIn("launch", bound["workers"]["app#2"])
+        self.assertEqual(bound["schema"], 2)
+        self.send("bind", **owner, **DEVELOPMENT, reject=True)
+        self.assertEqual(self.send("status")["board"], bound)
+
+    def test_codex_launch_uses_claim_overrides_and_preserves_legacy_claim(self):
+        self.enroll()
+        self.send("resume", decision="go")
+        legacy = self.send("claim", issue="old", release_required=False, host=None)["workers"]["old"]
+        self.assertNotIn("launch", legacy)
+        self.send("bind", issue="old", worker="existing", claim=legacy["claim"])
+        project = self.db.parent / "projects" / "board.json"
+        spec = json.loads(project.read_text())
+        spec["settings"] = {"models": {"diagnosis": ["local", "medium"]}}
+        project.write_text(json.dumps(spec))
+        for role, model, effort, task in (
+            ("diagnosis", "local", "medium", {}),
+            ("mechanical", "gpt-6.2-sol", "low", {}),
+            ("complex", "custom", "low", {"models": {"complex": ["custom", "low"]}}),
+        ):
+            pending = self.send("claim", issue=role, release_required=False, difficulty=role, task=task)
+            worker = pending["workers"][role]
+            self.assertEqual(worker["launch"], dict(model=model, thinking=effort))
+            self.send("bind", issue=role, claim=worker["claim"], worker=role,
+                      observed_model=model, observed_effort=effort)
+
     def test_profile_and_session_identity(self):
         folder = self.db.parent / "projects"
         (self.db.parent / "settings.json").write_text('{"controller_hours":2}')
@@ -1039,6 +1096,7 @@ class QueueTests(unittest.TestCase):
         details = self.abort_details(owner)
         state = self.send("abort_release", **details)
         self.assertEqual(state["schema"], 7)
+        self.check_pending_launch_schema(7)
         self.assertTrue(state["slot"]["aborted"])
         self.assertFalse(state["slot"]["in_flight"])
         self.assertTrue(state["slot"]["used"])
@@ -1576,7 +1634,7 @@ class QueueTests(unittest.TestCase):
         short = self.send("claim", **claim)
         self.assertNotIn("private", json.dumps(short))
         full = self.send("bind", issue="next", worker="next-session",
-                         claim=short["workers"]["next"]["claim"], full=True)
+                         claim=short["workers"]["next"]["claim"], full=True, **DEVELOPMENT)
         self.assertEqual(full, self.send("status")["board"])
         self.assertEqual(full["workers"][owner["issue"]]["evidence"], "private")
 
