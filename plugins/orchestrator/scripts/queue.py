@@ -258,8 +258,8 @@ def series_plan(event, state, worker):
             and isinstance(steps, list) and 2 <= len(steps) <= 8
             and all(map(identifier, steps)) and len(set(steps)) == len(steps),
             "Use 2 to 8 distinct steps and at most 900 seconds")
-    require(sum(w["phase"] != "done" for w in state["workers"].values()) == 1
-            and not handoff_waiting(worker), "A series needs one eligible assignment")
+    require(sum(w["phase"] == "waiting" for w in state["workers"].values()) == 1
+            and not handoff_waiting(worker), "A series requires the only pending slot request and a ready worker")
     return plan
 
 
