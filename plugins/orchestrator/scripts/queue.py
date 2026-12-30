@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["version"]
 INDICATOR_MARKS = {"owner": "🔴", "dependency": "🟡", "deferred": "⚪", "working": "🟢"}
 STOPPED_MARK = "🟠"
+SERIES_STEP_ACTIONS = ("series_start", "series_finish")
 
 
 def require(condition, reason):
@@ -117,6 +118,9 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Older workers and controllers cannot verify or settle the step journal.
+    if "series" in (state["slot"] or {}):
+        return 6
     # Older writers can close an active handoff without checking its step.
     if any("handoff" in w for w in state["workers"].values()):
         return 5
@@ -240,6 +244,31 @@ def handoff_waiting(worker):
 
 def handoff_turn(handoff):
     return handoff.get("recovery_turn") if handoff.get("recovery_attempted") else handoff["turn"]
+
+
+def series_plan(event, state, worker):
+    plan = event["series"]
+    require(isinstance(plan, dict) and plan.keys() == {"environment", "decision", "seconds", "steps"},
+            "Invalid series plan")
+    require(worker["kind"] == "check" and plan["environment"] in ("local", "test", "staging"),
+            "A series requires a non-production check")
+    field(plan, "decision")
+    steps = plan["steps"]
+    require(type(plan["seconds"]) is int and 1 <= plan["seconds"] <= 900
+            and isinstance(steps, list) and 2 <= len(steps) <= 8
+            and all(map(identifier, steps)) and len(set(steps)) == len(steps),
+            "Use 2 to 8 distinct steps and at most 900 seconds")
+    require(sum(w["phase"] != "done" for w in state["workers"].values()) == 1
+            and not handoff_waiting(worker), "A series needs one eligible assignment")
+    return plan
+
+
+def series_open(state, worker, slot):
+    require(not state["paused"] and state["decision_at"] == slot["series_decision_at"]
+            and not handoff_waiting(worker), "Series paused or authority changed")
+    require(not slot.get("series_competitor")
+            and all(w["phase"] != "waiting" for w in state["workers"].values()),
+            "Competing request. Yield the series")
 
 
 def transition(state, event, now, *, host_actor=None):
@@ -425,6 +454,8 @@ def transition(state, event, now, *, host_actor=None):
         worker.pop("acceptance_yield_reason", None)
         worker.update(phase="waiting", request=request, kind=kind, operation=field(event, "operation"),
                       target=field(event, "target"))
+        if slot and "series" in slot and not owns:
+            slot["series_competitor"] = True
     elif action == "withdraw":
         require(worker["phase"] == "waiting", "No pending request")
         worker.pop("correction", None)
@@ -435,6 +466,10 @@ def transition(state, event, now, *, host_actor=None):
         state["slot"] = {"issue": issue, "worker": session, "kind": worker["kind"], "operation": worker["operation"],
                          "target": worker["target"], "grant": str(uuid.uuid4()),
                          "expires": now + 28800, "in_flight": False, "used": False}
+        if "series" in event:
+            plan = series_plan(event, state, worker)
+            state["slot"].update(series=plan, series_decision_at=state["decision_at"],
+                                 expires=now + plan["seconds"])
         if worker["kind"] == "correction":
             state["slot"].update(worker["correction"])
         worker["phase"] = "holding"
@@ -445,6 +480,8 @@ def transition(state, event, now, *, host_actor=None):
             require(action == "done" and worker["phase"] == "local" and "grant" not in event,
                     "No matching slot")
         if action == "begin":
+            if "series" in slot:
+                series_open(state, worker, slot)
             if slot["kind"] == "correction":
                 require(correction_target(event) == correction_target(slot), "Wrong correction target")
             require(not state["paused"] and slot["expires"] > now and not slot["in_flight"]
@@ -498,11 +535,16 @@ def transition(state, event, now, *, host_actor=None):
                 require("release" not in event, "Release outside granted scope")
             slot["in_flight"] = bool(slot.get("pending"))
         elif action == "renew":
+            require("series" not in slot, "A series cannot be renewed")
             require(not state["paused"] and not slot["in_flight"], "Reconcile before renewal")
             require("release" not in slot, "Already deployed")
             slot.update(grant=str(uuid.uuid4()), expires=now + 28800, used=False)
         else:
             require(not owns or not slot["in_flight"], "Reconcile before handoff")
+            if action == "done" and owns and "series" in slot:
+                require(slot.get("series_complete") and slot["expires"] > now,
+                        "Yield an unfinished or expired series")
+                series_open(state, worker, slot)
             if action == "yield" and "owner_wait" in event:
                 require(field(event, "owner_wait") not in worker.get("resolved_owner_waits", ()),
                         "Owner wait already resolved. Verify the safe stop before retrying YIELD without that wait")
@@ -825,30 +867,94 @@ def active_grant(slot, now):
             and "release" not in slot and not slot.get("pending"))
 
 
-def verify_grant(event, path, host_actor):
+def grant_identity(event, host_actor):
     expected = {key: field(event, key) for key in
                 ("project", "issue", "worker", "claim", "grant", "operation", "target")}
     expires = event.get("expires")
     require(type(expires) is int, "Missing or invalid expiry")
-    expected["expires"] = expires
     require(host_actor is None or expected["worker"] == host_actor, "Wrong host session")
+    return dict(expected, expires=expires)
 
-    project = expected["project"]
-    configured = profile(event, path.parent)
-    state = run({"action": "status", "project": project}, path).get(project)
+
+def matching_grant(state, configured, expected):
     require(state and state.get("schema") == state_schema(state), "Missing or unsupported project state")
     require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
             "Profile mismatch")
     assignment = state["workers"].get(expected["issue"], {})
     slot = state["slot"]
-    require(not state["paused"] and assignment.get("phase") == "holding"
-            and assignment.get("claim") == expected["claim"]
-            and assignment.get("worker") == expected["worker"]
-            and active_grant(slot, int(time.time()))
+    require(assignment.get("phase") == "holding" and assignment.get("claim") == expected["claim"]
+            and assignment.get("worker") == expected["worker"] and slot
             and all(slot.get(key) == expected[key] for key in
                     ("issue", "worker", "grant", "operation", "target", "expires")),
             "No matching active grant")
+    return assignment, slot
+
+
+def verify_grant(event, path, host_actor):
+    expected = grant_identity(event, host_actor)
+    project = expected["project"]
+    configured = profile(event, path.parent)
+    state = run({"action": "status", "project": project}, path).get(project)
+    _, slot = matching_grant(state, configured, expected)
+    require(not state["paused"] and active_grant(slot, int(time.time())), "No matching active grant")
+    require("series" not in slot, "Series requires a fresh step authorization")
     return expected
+
+
+def series_receipts(db, project, grant):
+    return [dict(step=step, evidence=evidence, reconciliation=reconciliation)
+            for step, evidence, reconciliation in db.execute(
+                "SELECT step, evidence, reconciliation FROM series_steps "
+                "WHERE project=? AND grant_id=? ORDER BY rowid", (project, grant)
+            )]
+
+
+def series_step(db, event, state, configured, host_actor, now):
+    expected = grant_identity(event, host_actor)
+    require(host_actor == expected["worker"], "Verified host identity required for a series")
+    worker, slot = matching_grant(state, configured, expected)
+    require("series" in slot and slot["in_flight"], "No series in flight")
+    project, grant = expected["project"], expected["grant"]
+    step = field(event, "step")
+    receipts = series_receipts(db, project, grant)
+    last = receipts[-1] if receipts else None
+    if event["action"] == "series_finish":
+        evidence = field(event, "evidence")
+        require(last and last["step"] == step and last["evidence"] in (None, evidence),
+                "No matching series start or evidence changed")
+        db.execute("UPDATE series_steps SET evidence=? WHERE project=? AND grant_id=? AND step=?",
+                   (evidence, project, grant, step))
+        return dict(expected, step=step, recorded=True)
+    require(active_grant(slot, now), "Series grant expired")
+    series_open(state, worker, slot)
+    require_series_policy(slot, configured)
+    require(not last or last["evidence"], "Unconfirmed series step. Reconcile before continuing")
+    steps = slot["series"]["steps"]
+    require(len(receipts) < len(steps) and steps[len(receipts)] == step, "Wrong next series step")
+    db.execute("INSERT INTO series_steps(project, grant_id, step) VALUES (?,?,?)", (project, grant, step))
+    return dict(expected, step=step, start=True)
+
+
+def series_settlement(db, event, slot):
+    project, grant = event["project"], slot["grant"]
+    receipts = series_receipts(db, project, grant)
+    step = receipts[-1]["step"] if receipts else None
+    require("series_step" in event and event["series_step"] == step, "Stale or missing series settlement step")
+    unconfirmed = receipts and receipts[-1]["evidence"] is None
+    if unconfirmed:
+        db.execute("UPDATE series_steps SET reconciliation=? WHERE project=? AND grant_id=? AND step=?",
+                   (field(event, "reconciliation"), project, grant, step))
+    else:
+        require("reconciliation" not in event, "No unconfirmed series step")
+    slot["series_complete"] = bool(not unconfirmed and len(receipts) == len(slot["series"]["steps"]))
+
+
+def policy_digest(policy):
+    return hashlib.sha256(json.dumps(policy, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def require_series_policy(slot, configured):
+    require(policy_digest(configured["policy"]) == slot["series_policy_digest"], "Series policy changed")
 
 
 def worker_context(event, path, host_actor):
@@ -865,16 +971,30 @@ def worker_context(event, path, host_actor):
     require(worker.get("worker") == session and worker.get("claim") == identity["claim"], "No matching assignment")
     slot = state["slot"]
     owns = slot and slot["worker"] == session and slot["issue"] == identity["issue"]
+    receipts = None
+    if owns and "series" in slot:
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            receipts = series_receipts(db, project, slot["grant"])
+        finally:
+            db.close()
     if event["action"] == "message":
+        if receipts is not None and event.get("event") == "DONE":
+            require_series_policy(slot, configured)
+            if slot["in_flight"]:
+                slot["series_complete"] = (len(receipts) == len(slot["series"]["steps"])
+                                           and all(entry["evidence"] for entry in receipts))
         return format_message(event, identity, state, worker, slot if owns else None, controller, host_actor)
 
     policy = configured["policy"]
-    digest = hashlib.sha256(json.dumps(policy, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    digest = policy_digest(policy)
     assignment = {key: value for key, value in worker.items()
                   if key not in ("claim", "worker", "previous_releases", "resolved_owner_waits", "acceptance_attempt")}
     result = dict(identity, controller=controller, generation=state["generation"], paused=state["paused"],
                   decision=state.get("decision"), source=configured["source"], settings=configured["settings"],
                   assignment=assignment, slot=slot if owns else None, policy_digest=digest)
+    if receipts is not None:
+        result["series_receipts"] = receipts
     if digest != event.get("policy_digest"):
         result["policy"] = policy
     return result
@@ -974,8 +1094,10 @@ def format_message(event, identity, state, worker, slot, controller, host_actor)
         require(host_actor is None or host_actor == controller, "Only the controller can format a grant")
         require(not state["paused"] and worker["phase"] == "holding" and active_grant(slot, now),
                 "No matching active grant")
+        if "series" in slot:
+            series_open(state, worker, slot)
         data.update({key: slot[key] for key in ("grant", "kind", "operation", "target", "expires",
-                                                "corrects", "revision", "tree", "decision") if key in slot})
+                                                "corrects", "revision", "tree", "decision", "series") if key in slot})
         data["request"] = worker["request"]
     else:
         if kind in ("YIELD", "DONE") and "request" in worker:
@@ -1087,8 +1209,11 @@ def run(event, path, *, host_actor=None):
         return acceptance(event)
     if action == "status" and not path.exists():
         return {}
+    step_action = action in SERIES_STEP_ACTIONS
     if action == "status":
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    elif step_action:
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)
     else:
         configured = profile(event, path.parent)
         db = sqlite3.connect(path)
@@ -1104,11 +1229,15 @@ def run(event, path, *, host_actor=None):
                 rows = db.execute(query)
             return {name: json.loads(data) for name, data in rows}
         name = field(event, "project")
-        db.execute("CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        if not step_action:
+            db.execute("CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, data TEXT NOT NULL)")
         with db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT data FROM projects WHERE name=?", (name,)).fetchone()
             state = json.loads(row[0]) if row else {}
+            if step_action:
+                configured = profile(event, path.parent)
+                return series_step(db, event, state, configured, host_actor, int(time.time()))
             require(type(event.get("generation")) is int and
                     event["generation"] == state.get("generation", 0), "Read status again")
             require(not state or state.get("schema") == state_schema(state), "Unsupported state version")
@@ -1125,7 +1254,19 @@ def run(event, path, *, host_actor=None):
                 # Both checks run in the same transaction. The project lock still precedes begin.
                 state = transition(state, dict(event, action="request"), now)
                 event = dict(event, action="grant")
+            slot = state.get("slot")
+            if slot and "series" in slot and event.get("grant") == slot["grant"]:
+                if action == "settle":
+                    series_settlement(db, event, slot)
+                elif action == "done":
+                    configured = profile(event, path.parent)
+                    require_series_policy(slot, configured)
             state = transition(state, event, now, host_actor=host_actor)
+            if event["action"] == "grant" and "series" in event:
+                state["slot"]["series_policy_digest"] = policy_digest(configured["policy"])
+                db.execute("CREATE TABLE IF NOT EXISTS series_steps(project TEXT NOT NULL, "
+                           "grant_id TEXT NOT NULL, step TEXT NOT NULL, evidence TEXT, reconciliation TEXT, "
+                           "PRIMARY KEY(project, grant_id, step))")
             require(state["roles"] == configured["roles"] and state["source"] == configured["source"],
                     "Profile mismatch")
             state.update(generation=event["generation"] + 1, schema=state_schema(state),
@@ -1161,7 +1302,7 @@ if __name__ == "__main__":
         action = request.get("action")
         host_actor = os.getenv("CODEX_THREAD_ID")
         if action not in ("profile", "status", "acceptance", "settings", "check", "verify_grant",
-                          "worker_view", "message"):
+                          "worker_view", "message", *SERIES_STEP_ACTIONS):
             if host_actor:
                 require(host_actor == field(request, "actor"), "Wrong host session")
         result = run(request, args.db, host_actor=host_actor)
@@ -1175,7 +1316,7 @@ if __name__ == "__main__":
             if action == "status":
                 response.update(brief=True, result={name: brief_state(state) for name, state in result.items()})
             elif action not in ("profile", "settings", "acceptance", "alert", "verify_grant",
-                                "worker_view", "message"):
+                                "worker_view", "message", *SERIES_STEP_ACTIONS):
                 response.update(brief=True, result=brief_state(result))
         print(json.dumps(response))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:

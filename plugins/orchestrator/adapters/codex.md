@@ -24,7 +24,7 @@ For [worker closure](../references/protocol.md#worker-closure), use paginated li
 
 ## PowerShell queue verification
 
-Run this check on its own. Set `$queueScript` to the active installation's absolute queue script path, `$queueArgs` to an array of database arguments (empty for the default), `$loadedVersion` to that installation's version and `$verifyGrant` to the `verify_grant` request described in [before a protected action](../references/protocol.md#before-a-protected-action). Use PowerShell 7.
+Run this check on its own. Set `$queueScript` to the active installation's absolute queue script path, `$queueArgs` to an array of database arguments (empty for the default), `$loadedVersion` to that installation's version and `$verifyGrant` to the `verify_grant` request described in [before a protected action](../references/protocol.md#before-a-protected-action), or to a [series journal request](../references/protocol.md#single-worker-check-series). Use PowerShell 7.
 
 ```powershell
 $queueReply = $verifyGrant | ConvertTo-Json -Compress | & python $queueScript @queueArgs
@@ -35,7 +35,18 @@ if ($receipt -isnot [System.Collections.IDictionary] -or
     $receipt.result -isnot [System.Collections.IDictionary]) {
     throw 'Invalid queue verification reply'
 }
-foreach ($key in 'project', 'issue', 'worker', 'claim', 'grant', 'expires', 'operation', 'target') {
+$expectedFields = @('project', 'issue', 'worker', 'claim', 'grant', 'expires', 'operation', 'target')
+$journalFlag = switch ($verifyGrant.action) {
+    'series_start' { 'start' }
+    'series_finish' { 'recorded' }
+}
+if ($journalFlag) {
+    $expectedFields += 'step'
+    if (-not [object]::Equals($receipt.result[$journalFlag], $true)) {
+        throw 'Missing series journal confirmation'
+    }
+}
+foreach ($key in $expectedFields) {
     $expected = $verifyGrant[$key]
     if ($key -eq 'expires') { $expected = [long]$expected }
     if ($null -eq $expected -or -not [object]::Equals($receipt.result[$key], $expected)) {
@@ -45,7 +56,7 @@ foreach ($key in 'project', 'issue', 'worker', 'claim', 'grant', 'expires', 'ope
 $receipt.result
 ```
 
-Check the receipt and the current project lock before a separate invocation of the protected action. In PowerShell, a native command's nonzero exit can leave later commands running.
+Check the receipt and the current project lock before a separate invocation of the protected action. In PowerShell, a native command's nonzero exit can leave later commands running. For a [check series](../references/protocol.md#single-worker-check-series), use the host-provided `CODEX_THREAD_ID` and run each journal action separately. Keep its receipts in the same local ledger. Use the existing verified route for the grant and safe-stop result.
 
 ## Chat titles
 
