@@ -337,7 +337,8 @@ def transition(state, event, now, *, host_actor=None):
     if action == "transfer":
         successor = field(event, "controller")
         require(state["paused"] and not state["slot"] and successor not in state["roles"].values()
-                and all(w.get("worker") != successor and w["phase"] != "launching"
+                and all(w.get("worker") != successor and w["phase"] in ("local", "waiting", "done")
+                        and "handoff" not in w
                         for w in workers.values()), "Unsafe controller transfer")
         state["transfer"] = field(event, "evidence")
         state["roles"]["controller"] = successor
@@ -843,7 +844,7 @@ def report_signals(records):
         kind, revision, inputs = (record.get(key) for key in ("kind", "revision", "inputs"))
         justified = record.get("justified")
         scope = (record.get("method"), record.get("target")) if kind == "call" else ()
-        if (kind in ("request", "test", "call") and identifier(revision) and identifier(inputs)
+        if (kind in ("request", "test", "review", "call") and identifier(revision) and identifier(inputs)
                 and all(map(identifier, scope)) and type(justified) is bool):
             fingerprint = kind, revision, inputs, scope
             original = seen.setdefault(fingerprint, operation)
@@ -857,7 +858,7 @@ def report_signals(records):
             result["done_to_start_ms"] = started - done
             if "idle_ms" in result:
                 result["eligible_handoff_ms"] = started - max(done, eligible)
-        for key in ("manual_interventions", "service_messages"):
+        for key in ("manual_interventions", "service_messages", "service_chars"):
             if type(record.get(key)) is int and record[key] >= 0:
                 result[key] = record[key]
         if record.get("difficulty") in WORKER_ROLES:
@@ -1033,14 +1034,23 @@ def worker_context(event, path, host_actor):
     slot = state["slot"]
     owns = slot and slot["worker"] == session and slot["issue"] == identity["issue"]
     receipts = None
-    if owns and "series" in slot:
+    if owns and "series" in slot and (event["action"] == "worker_view" or event.get("event") == "DONE"):
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             receipts = series_receipts(db, project, slot["grant"])
         finally:
             db.close()
+    grant_message = event["action"] == "message" and event.get("event") == "GRANT"
+    if grant_message or (event["action"] == "worker_view" and "grant" in event):
+        require(owns and not state["paused"] and worker["phase"] == "holding"
+                and active_grant(slot, int(time.time())), "No matching active grant")
+        if not grant_message:
+            require(slot["grant"] == field(event, "grant"), "Stale grant")
+        if "series" in slot:
+            require_series_policy(slot, configured)
+            series_open(state, worker, slot)
     if event["action"] == "message":
-        if receipts is not None and event.get("event") == "DONE":
+        if receipts is not None:
             require_series_policy(slot, configured)
             if slot["in_flight"]:
                 slot["series_complete"] = (len(receipts) == len(slot["series"]["steps"])
@@ -1066,7 +1076,7 @@ def message_facts(facts):
     require(isinstance(facts, dict), "Invalid completion facts")
     keys = ("accepted", "paused", "kind", "revision", "inputs", "justified", "method", "target",
             "eligible_since_ms", "started_at_ms", "done_at_ms", "manual_interventions", "service_messages",
-            "difficulty", "model")
+            "service_chars", "difficulty", "model")
     result = {key: facts[key] for key in keys if type(facts.get(key)) in (bool, int) or identifier(facts.get(key))}
     tokens = facts.get("tokens")
     if isinstance(tokens, dict):
@@ -1154,13 +1164,10 @@ def format_message(event, identity, state, worker, slot, controller, host_actor)
         field(data, "next_condition")
     if kind == "GRANT":
         require(host_actor is None or host_actor == controller, "Only the controller can format a grant")
-        require(not state["paused"] and worker["phase"] == "holding" and active_grant(slot, now),
-                "No matching active grant")
-        if "series" in slot:
-            series_open(state, worker, slot)
-        data.update({key: slot[key] for key in ("grant", "kind", "operation", "target", "expires",
-                                                "corrects", "revision", "tree", "decision", "series") if key in slot})
-        data["request"] = worker["request"]
+        data.update(grant=slot["grant"], expires=slot["expires"], request=worker["request"])
+        if event.get("signal") is not True:
+            data.update({key: slot[key] for key in ("kind", "operation", "target", "corrects",
+                                                    "revision", "tree", "decision", "series") if key in slot})
     else:
         if kind in ("YIELD", "DONE") and "request" in worker:
             require(type(data.get("request")) is int and data["request"] == worker["request"],
@@ -1213,6 +1220,10 @@ def run(event, path, *, host_actor=None):
                     state.get("source") == configured["source"], "Profile mismatch")
         result = {"profile": configured, "state": brief_state(state) if state is not None else None,
                   "prompt": f"Run orchestrator:{role} for {project}."}
+        if "policy_digest" in event:
+            result["policy_digest"] = policy_digest(configured["policy"])
+            if event["policy_digest"] == result["policy_digest"]:
+                del configured["policy"]
         result.update(queue_review(state, int(time.time())))
         indicators = result["indicators"]
         if "owner_waits" in event:
@@ -1413,7 +1424,7 @@ if __name__ == "__main__":
             elif action not in ("profile", "settings", "acceptance", "alert", "verify_grant",
                                 "worker_view", "message", *SERIES_STEP_ACTIONS):
                 response.update(brief=True, result=brief_state(result))
-        print(json.dumps(response))
+        print(json.dumps(response, separators=(",", ":")))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error) as error:
         print(f"Queue refused the request: {error}", file=sys.stderr)
         sys.exit(1)

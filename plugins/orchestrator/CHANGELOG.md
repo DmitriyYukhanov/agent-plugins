@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.34.0] - 2026-12-31
+
+### Changed
+
+- Send a short grant reference and read the approved steps from the queue.
+- Skip unchanged project rules on routine checks and flag repeated reviews.
+- Finish open handoffs before switching controllers.
+
 ## [1.33.0] - 2026-12-31
 
 ### Changed
