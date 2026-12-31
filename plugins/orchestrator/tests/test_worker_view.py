@@ -173,6 +173,29 @@ class WorkerViewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.message("REQUEST", request)
 
+    def test_evidence_limit_matches_settlement_and_only_yield_returns_the_slot(self):
+        grant = self.reserve(self.owner)
+        details = dict(request=1, grant=grant, revision="sha-1", next_condition="external check",
+                       yield_reason="dependency")
+        before = self.db.read_bytes()
+        for size in (513, 563):
+            with self.assertRaisesRegex(ValueError, f"evidence.*{size}.*512"):
+                self.message("YIELD", dict(details, evidence="x" * size))
+        proof = "x" * 511 + "🔍"
+        result = self.message("YIELD", dict(details, evidence=proof))
+        self.assertEqual(result["evidence"], proof)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.send("settle", **self.owner, grant=grant, evidence=result["evidence"])
+        settled = self.view()
+        self.assertEqual(settled["assignment"]["evidence"], proof)
+        self.assertEqual(settled["slot"]["grant"], grant)
+        self.assertEqual(settled["assignment"]["phase"], "holding")
+        self.send("yield", **self.owner, **details, evidence=result["evidence"])
+        returned = self.view()
+        self.assertIsNone(returned["slot"])
+        for key, expected in dict(request=1, phase="local", evidence=proof).items():
+            self.assertEqual(returned["assignment"][key], expected)
+
     def test_early_done_can_report_ready_evidence_during_pause_or_wait(self):
         done = dict(evidence="accepted", revision="sha-1", criterion_evidence={"smoke": "log"}, step=1)
         request = dict(request=1, operation="verify", kind="check", target="sandbox",

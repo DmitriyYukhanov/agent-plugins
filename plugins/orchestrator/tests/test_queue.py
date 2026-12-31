@@ -1094,7 +1094,7 @@ class QueueTests(unittest.TestCase):
     def test_abort_release_preserves_preparation_until_and_after_yield(self):
         owner = self.start()
         details = self.abort_details(owner)
-        state = self.send("abort_release", **details)
+        state = self.send("abort_release", review=True, **details)
         self.assertEqual(state["schema"], 7)
         self.check_pending_launch_schema(7)
         self.assertTrue(state["slot"]["aborted"])

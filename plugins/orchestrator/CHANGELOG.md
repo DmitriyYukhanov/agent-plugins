@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.33.0] - 2026-12-31
+
+### Changed
+
+- Reuse queue results and let idle controllers finish when they can resume safely.
+- Group related checks under one grant and catch oversized reports before sending them.
+
 ## [1.32.0] - 2026-12-31
 
 ### Added
