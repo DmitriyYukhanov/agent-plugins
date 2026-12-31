@@ -16,6 +16,7 @@ VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["
 INDICATOR_MARKS = {"owner": "🔴", "dependency": "🟡", "deferred": "⚪", "working": "🟢"}
 STOPPED_MARK = "🟠"
 SERIES_STEP_ACTIONS = ("series_start", "series_finish")
+IDENTIFIER_LIMIT = 512
 WORKER_ROLES = ("mechanical", "diagnosis", "development", "complex")
 
 
@@ -25,11 +26,13 @@ def require(condition, reason):
 
 
 def identifier(value):
-    return isinstance(value, str) and value.strip() == value and 0 < len(value) <= 512
+    return isinstance(value, str) and value.strip() == value and 0 < len(value) <= IDENTIFIER_LIMIT
 
 
 def field(obj, key):
     value = obj.get(key)
+    if isinstance(value, str) and len(value) > IDENTIFIER_LIMIT:
+        raise ValueError(f"{key} has {len(value)} characters, maximum {IDENTIFIER_LIMIT}")
     require(identifier(value), f"Missing or invalid {key}")
     return value
 
@@ -1181,6 +1184,14 @@ def format_message(event, identity, state, worker, slot, controller, host_actor)
     return {"message": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
 
 
+def queue_review(state, now):
+    review = {"indicators": queue_indicators(state, now)}
+    signals = queue_signals(state, now)
+    if signals:
+        review["signals"] = signals
+    return review
+
+
 def run(event, path, *, host_actor=None):
     action = field(event, "action")
     if action == "verify_grant":
@@ -1202,9 +1213,8 @@ def run(event, path, *, host_actor=None):
                     state.get("source") == configured["source"], "Profile mismatch")
         result = {"profile": configured, "state": brief_state(state) if state is not None else None,
                   "prompt": f"Run orchestrator:{role} for {project}."}
-        now = int(time.time())
-        indicators = queue_indicators(state, now)
-        result["indicators"] = indicators
+        result.update(queue_review(state, int(time.time())))
+        indicators = result["indicators"]
         if "owner_waits" in event:
             waits = event["owner_waits"]
             require(isinstance(waits, dict) and all(
@@ -1258,9 +1268,6 @@ def run(event, path, *, host_actor=None):
             for key in ("mismatches", "green_rechecks", "owner_rechecks", "handoff_mark_rechecks"):
                 pending.update(result.get(key, ()))
             result["pending_titles"] = sorted(pending)
-        signals = queue_signals(state, now)
-        if signals:
-            result["signals"] = signals
         if role == "supervisor" and state and not state["paused"]:
             repeated = sorted(
                 issue for issue, worker in state["workers"].items()
@@ -1383,12 +1390,18 @@ if __name__ == "__main__":
         request = json.load(sys.stdin)
         action = request.get("action")
         host_actor = os.getenv("CODEX_THREAD_ID")
-        if action not in ("profile", "status", "acceptance", "settings", "check", "verify_grant",
-                          "worker_view", "message", *SERIES_STEP_ACTIONS):
-            if host_actor:
-                require(host_actor == field(request, "actor"), "Wrong host session")
+        mutation = action not in ("profile", "status", "acceptance", "settings", "check", "verify_grant",
+                                  "worker_view", "message", *SERIES_STEP_ACTIONS)
+        if mutation and host_actor:
+            require(host_actor == field(request, "actor"), "Wrong host session")
+        include_review = request.pop("review", False) is True
         result = run(request, args.db, host_actor=host_actor)
         response = {"version": VERSION, "result": result}
+        if (mutation and action != "alert" and include_review
+                and request["actor"] == result["roles"]["controller"]):
+            review = queue_review(result, int(time.time()))
+            check_handoffs(result, {}, review, review["indicators"])
+            response["review"] = review
         if action == "check":
             response["brief"] = True
         elif args.brief or (not args.full and action in (
