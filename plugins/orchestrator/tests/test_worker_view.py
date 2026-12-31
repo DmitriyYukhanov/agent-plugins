@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 CLI = Path(__file__).resolve().parents[1] / "scripts" / "queue.py"
@@ -63,6 +64,126 @@ class WorkerViewTests(unittest.TestCase):
         grant = state["slot"]["grant"]
         self.send("begin", **owner, grant=grant, operation="verify", target="sandbox")
         return grant
+
+    def test_check_reuses_only_known_policy_and_keeps_live_state(self):
+        for role in ("controller", "supervisor"):
+            check = dict(action="check", project="board", role=role)
+            first = queue.run(dict(check, policy_digest=None), self.db)
+            self.assertEqual(first["profile"], queue.run(check, self.db)["profile"])
+            check["policy_digest"] = first["policy_digest"]
+            self.spec["schedules"][role] = "timer"
+            self.write_profile()
+            warm = queue.run(check, self.db)
+            self.assertNotIn("policy", warm["profile"])
+            self.assertEqual(warm["profile"]["schedules"][role], "timer")
+            self.assertEqual(warm["state"], first["state"])
+            self.spec["policy"].append("Revoke " + role)
+            self.write_profile()
+            self.assertEqual(queue.run(check, self.db)["profile"]["policy"], self.spec["policy"])
+
+    def test_grant_signal_points_to_the_active_series(self):
+        series = dict(environment="test", decision="approved", seconds=90, steps=["lint", "smoke"])
+        scope = dict(operation="verify", target="sandbox")
+        slot = self.send("reserve", **self.owner, request=1, kind="check", series=series, **scope)["slot"]
+        self.send("begin", **self.owner, grant=slot["grant"], **scope)
+        details = dict(authority="approved", stop_condition="new scope")
+        full = self.message("GRANT", details, host="control")
+        signal = self.message("GRANT", details, host="control", signal=True)
+        self.assertEqual(signal, dict(self.owner, **details, project="board", request=1, event="GRANT",
+                                      generation=self.generation, grant=slot["grant"], expires=slot["expires"]))
+        view = self.view(grant=signal["grant"])
+        self.assertEqual(view["slot"]["series"], full["series"])
+        self.assertEqual(view["assignment"]["request"], signal["request"])
+        with self.assertRaises(ValueError):
+            self.view(grant="old")
+        with self.assertRaises(ValueError):
+            self.message("GRANT", details, signal=True)
+        self.spec["policy"].append("Withdraw approval")
+        self.write_profile()
+        with self.assertRaisesRegex(ValueError, "policy changed"):
+            self.message("GRANT", details, host="control", signal=True)
+        self.spec["policy"].pop()
+        self.write_profile()
+        self.send("pause", decision="hold", decision_at=2)
+        with self.assertRaises(ValueError):
+            self.view(grant=signal["grant"])
+        self.assertEqual(self.view()["slot"]["grant"], signal["grant"])
+
+    def test_grant_rechecks_time_after_journal_read_and_skips_it_for_messages(self):
+        series = dict(environment="test", decision="approved", seconds=90, steps=["lint", "smoke"])
+        scope = dict(operation="verify", target="sandbox")
+        slot = self.send("reserve", **self.owner, request=1, kind="check", series=series, **scope)["slot"]
+        self.send("begin", **self.owner, grant=slot["grant"], **scope)
+        with patch.object(queue, "series_receipts", return_value=[]) as journal:
+            self.message("GRANT", dict(authority="approved", stop_condition="new scope"), host="control", signal=True)
+            with self.subTest("no journal for formatting"):
+                journal.assert_not_called()
+            journal.reset_mock()
+            with patch.object(queue.time, "time", side_effect=lambda: slot["expires"] - int(not journal.called)):
+                with self.assertRaisesRegex(ValueError, "active grant"):
+                    self.view(grant=slot["grant"])
+
+    def test_controller_transfer_requires_a_wake_before_the_successor_check(self):
+        protocol = (CLI.parents[1] / "references/protocol.md").read_text(encoding="utf-8")
+        transfer = protocol.split("## Controller transfer")[1].split("## Transitions")[0]
+        self.assertLess(transfer.index("verify the wake route and schedule rebinding"), transfer.index("pause dispatch"))
+        self.assertLess(transfer.index("send one authorized host signal"), transfer.index("cold [check]"))
+        self.assertIn("verify receipt", transfer)
+        self.assertIn("without replay", transfer)
+
+    def test_controller_list_edit_requires_separate_authority(self):
+        skill = (CLI.parents[1] / "skills/controller/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("both the issue and the list update", skill)
+        self.assertIn("recheck holds", skill)
+
+    def test_transfer_drains_recovery_and_preserves_workers_and_routes(self):
+        self.send("request", **self.sibling, request=1, operation="verify", target="test", kind="check")
+        self.send("expect", **self.owner, step=1, turn="turn")
+        self.send("recover", **self.owner, step=1, turn="turn", newest_turn="turn",
+                  status="idle", evidence="interrupted")
+        self.send("indicate", **self.owner, status="owner", evidence="open-question")
+        self.send("pause", decision="hold", decision_at=2)
+        self.spec["schedules"] = dict(controller="timer", supervisor="watch-timer")
+        self.spec["roles"]["controller"] = "next"
+        self.write_profile()
+        with self.assertRaisesRegex(ValueError, "Unsafe controller transfer"):
+            self.send("transfer", controller="next", evidence="approved")
+        with self.assertRaisesRegex(ValueError, "Profile mismatch"):
+            self.view()
+        self.spec["roles"]["controller"] = "control"
+        self.write_profile()
+        before = self.send("report", **self.owner, step=1, evidence="verified-stop")
+        self.spec["roles"]["controller"] = "next"
+        self.write_profile()
+        after = self.send("transfer", controller="next", evidence="approved")
+        self.assertEqual(after["workers"], before["workers"])
+        self.assertEqual(self.view()["controller"], "next")
+        self.assertTrue(after["paused"])
+        check = queue.run(dict(action="check", project="board", role="controller"), self.db)
+        self.assertEqual(check["profile"]["schedules"], self.spec["schedules"])
+        self.assertEqual(check["profile"]["policy"], self.spec["policy"])
+        with self.assertRaisesRegex(ValueError, "Wrong controller"):
+            self.send("resume", decision="start", decision_at=3)
+        with self.assertRaisesRegex(ValueError, "Wrong controller"):
+            self.send("transfer", controller="next", evidence="approved")
+        resumed = queue.run(dict(action="resume", actor="next", project="board", generation=self.generation,
+                                 decision="start", decision_at=3), self.db, host_actor="next")
+        self.assertEqual(resumed["workers"], before["workers"])
+
+    def test_review_repeat_and_measured_message_size(self):
+        facts = dict(kind="review", revision="sha", inputs="scope", justified=True, paused=False)
+        prior = dict(facts, id="first")
+        repeat = dict(facts, id="second", justified=False)
+        check = dict(action="check", project="board", role="supervisor")
+        for change in (dict(inputs="other"), dict(justified=True)):
+            self.assertNotIn("observations", queue.run(dict(check, report_facts=[prior, repeat | change]), self.db))
+        done = self.message("DONE", dict(evidence="pass", revision="sha-1", criterion_evidence={"smoke": "log"},
+                                         facts=dict(paused=False, service_messages=1, service_chars=94)))
+        self.send("done", **self.owner, evidence="pass", revision="sha-1",
+                  criterion_evidence={"smoke": "log"}, facts=done["facts"])
+        rows = queue.run(dict(check, report_facts=[prior, repeat]), self.db)["observations"]
+        self.assertEqual(rows[0]["service_chars"], 94)
+        self.assertEqual(rows[1], dict(id="second", repeated="review", original="first"))
 
     def test_view_matches_binding_without_exposing_other_assignments_or_slots(self):
         self.reserve(self.sibling)
