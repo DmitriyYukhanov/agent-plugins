@@ -4,8 +4,10 @@
 
 ### Changed
 
-- Reuse queue results and let idle controllers finish when they can resume safely.
-- Group related checks under one grant and catch oversized reports before sending them.
+- Reuse queue results for the current decision.
+- Let idle controllers finish when they can resume safely.
+- Group related checks under one grant.
+- Show the actual length and limit when a report field is too long.
 
 ## [1.32.0] - 2026-12-31
 
