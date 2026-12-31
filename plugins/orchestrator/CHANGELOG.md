@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.32.0] - 2026-12-31
+
+### Added
+
+- Check the model and reasoning effort of each new Codex worker before it starts a task.
+
 ## [1.31.0] - 2026-12-31
 
 ### Added
