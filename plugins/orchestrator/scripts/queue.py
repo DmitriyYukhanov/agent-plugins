@@ -118,6 +118,9 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Older controllers could renew an aborted grant before the worker yields.
+    if "aborted" in (state["slot"] or {}):
+        return 7
     # Older workers and controllers cannot verify or settle the step journal.
     if "series" in (state["slot"] or {}):
         return 6
@@ -275,6 +278,39 @@ def series_open(state, worker, slot):
             "Competing request. Yield the series")
 
 
+def abort_release(state, worker, slot, event):
+    # Expiry blocks execution, but does not prevent reconciliation.
+    require(not state["paused"] and worker["phase"] == "holding"
+            and slot["worker"] == worker["worker"] and slot["kind"] == worker["kind"] == "release"
+            and slot["target"] == worker["target"] == field(event, "target")
+            and slot["in_flight"] is True and slot["used"] is True
+            and "release" not in worker
+            and not slot.keys() & {"release", "pending", "revision", "merge_proof", "series"},
+            "Expected an in-flight initial release before merge")
+    require(event.get("pr_state") == "OPEN" and event.get("operation_state") == "IDLE"
+            and all(event.get(key) is False for key in ("merged", "auto_merge", "auto_deploy")),
+            "Verify the open unmerged PR, disabled automation and idle operations")
+    for ref in ("main", "deployed"):
+        before = field(event, ref + "_before")
+        check_git_id(before, "")
+        require(before != "0" * len(before) and before.casefold() == field(event, ref + "_now").casefold(),
+                f"Verify unchanged {ref}")
+    require(len({field(event, key) for key in ("decision", "preparation_proof", "evidence")}) == 3,
+            "Identify decision, preparation and reconciliation separately")
+    require(all(old["evidence"] != event["evidence"] for old in worker.get("aborted_releases", ())),
+            "Verify the current grant with fresh reconciliation evidence")
+    record = {key: value for key, value in event.items()
+              if key not in ("action", "actor", "project", "generation")}
+    require(record.keys() == {"issue", "claim", "worker", "grant", "request", "target", "decision",
+                              "preparation_proof", "evidence", "main_before", "main_now", "deployed_before",
+                              "deployed_now", "pr_state", "merged", "auto_merge", "auto_deploy", "operation_state"},
+            "Unexpected or conflicting abort evidence")
+    if "no_effect_proof" in worker:
+        record["previous_no_effect_proof"] = worker.pop("no_effect_proof")
+    worker.setdefault("aborted_releases", []).append(record)
+    slot.update(in_flight=False, aborted=True)
+
+
 def transition(state, event, now, *, host_actor=None):
     action = field(event, "action")
     actor = field(event, "actor")
@@ -346,7 +382,7 @@ def transition(state, event, now, *, host_actor=None):
     require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
     slot = state["slot"]
     owns = slot and slot["issue"] == issue
-    if action in ("request", "withdraw", "grant", "pin", "recover_deploy") or (
+    if action in ("request", "withdraw", "grant", "pin", "recover_deploy", "abort_release") or (
             action == "done" and ("request" in event or (not owns and "request" in worker))):
         request = event.get("request")
         require(type(request) is int and request > 0, "Invalid request number")
@@ -479,9 +515,12 @@ def transition(state, event, now, *, host_actor=None):
         if worker["kind"] == "correction":
             state["slot"].update(worker["correction"])
         worker["phase"] = "holding"
-    elif action in ("begin", "pin", "recover_deploy", "settle", "renew", "yield", "done"):
+    elif action in ("begin", "pin", "recover_deploy", "abort_release", "settle", "renew", "yield", "done"):
         if owns:
             require(slot["grant"] == field(event, "grant"), "Stale grant")
+            if slot.get("aborted"):
+                require(action == "yield" and not event.keys() & {"release", "no_effect_proof"},
+                        "Yield the aborted release without a receipt")
         else:
             require(action == "done" and worker["phase"] == "local" and "grant" not in event,
                     "No matching slot")
@@ -521,6 +560,8 @@ def transition(state, event, now, *, host_actor=None):
                 slot.update(operation="deploy", grant=str(uuid.uuid4()), expires=now + 28800,
                             recovery_proofs=proofs + [live, idle])
             slot.update(revision=revision, merge_proof=proof)
+        elif action == "abort_release":
+            abort_release(state, worker, slot, event)
         elif action == "settle":
             require(slot["in_flight"], "No operation in flight")
             worker["evidence"] = field(event, "evidence")
@@ -998,7 +1039,8 @@ def worker_context(event, path, host_actor):
     policy = configured["policy"]
     digest = policy_digest(policy)
     assignment = {key: value for key, value in worker.items()
-                  if key not in ("claim", "worker", "previous_releases", "resolved_owner_waits", "acceptance_attempt")}
+                  if key not in ("claim", "worker", "previous_releases", "aborted_releases",
+                                 "resolved_owner_waits", "acceptance_attempt")}
     result = dict(identity, controller=controller, generation=state["generation"], paused=state["paused"],
                   decision=state.get("decision"), source=configured["source"], settings=configured["settings"],
                   assignment=assignment, slot=slot if owns else None, policy_digest=digest)
@@ -1307,7 +1349,8 @@ def brief_state(state):
             workers[issue] = {key: worker[key] for key in ("worker", "claim", "phase") if key in worker}
         else:
             workers[issue] = {key: value for key, value in worker.items()
-                              if key not in ("previous_releases", "acceptance_attempt", "resolved_owner_waits")}
+                              if key not in ("previous_releases", "aborted_releases", "acceptance_attempt",
+                                             "resolved_owner_waits")}
     brief = dict(state, workers=workers)
     brief.pop("observations", None)
     return brief

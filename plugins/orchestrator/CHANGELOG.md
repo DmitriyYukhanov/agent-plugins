@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.31.0] - 2026-12-31
+
+### Added
+
+- Stop a verified pre-merge release without losing the record of a push or pull request.
+
 ## [1.30.0] - 2026-12-31
 
 ### Changed

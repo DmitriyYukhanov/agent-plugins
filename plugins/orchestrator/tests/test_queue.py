@@ -1026,6 +1026,89 @@ class QueueTests(unittest.TestCase):
         self.send("resume", decision="bad", reject=True)
         self.assertEqual(self.send("status"), {})
 
+    def abort_details(self, owner):
+        return dict(owner, request=1, target="prod", decision="stop before merge",
+                    preparation_proof="branch push and PR 12", evidence="ref and job audit",
+                    main_before="a" * 40, main_now="a" * 40,
+                    deployed_before="b" * 40, deployed_now="b" * 40,
+                    pr_state="OPEN", merged=False, auto_merge=False, auto_deploy=False,
+                    operation_state="IDLE")
+
+    def test_abort_release_preserves_preparation_until_and_after_yield(self):
+        owner = self.start()
+        details = self.abort_details(owner)
+        state = self.send("abort_release", **details)
+        self.assertEqual(state["schema"], 7)
+        self.assertTrue(state["slot"]["aborted"])
+        self.assertFalse(state["slot"]["in_flight"])
+        self.assertTrue(state["slot"]["used"])
+        self.send("abort_release", **details, reject=True)
+        self.send("begin", **owner, operation="release", target="prod", reject=True)
+        self.send("renew", **owner, reject=True)
+        self.send("settle", **owner, evidence="none", no_effect_proof="none", reject=True)
+        self.send("done", **owner, evidence="finished", reject=True)
+        self.send("yield", **owner, evidence="finished", release={}, reject=True)
+        self.assertNotIn("aborted_releases", self.send("status", brief=True)["board"]["workers"][owner["issue"]])
+        state = self.send("yield", **owner, evidence="handed back")
+        self.assertIsNone(state["slot"])
+        self.assertEqual(state["schema"], 2)
+        worker = state["workers"][owner["issue"]]
+        self.assertEqual(worker["phase"], "local")
+        for key in ("release", "no_effect_proof"):
+            self.assertNotIn(key, worker)
+        self.assertEqual(worker["aborted_releases"], [details])
+        self.send("abort_release", **details, reject=True)
+        owner.pop("grant")
+        self.send("done", **owner, request=1, evidence="finished", reject=True)
+        scope = dict(operation="release", target="prod")
+        slot = self.send("reserve", **owner, request=2, kind="release", **scope)["slot"]
+        owner["grant"] = slot["grant"]
+        self.send("begin", **owner, **scope)
+        retry = dict(details, request=2, grant=slot["grant"])
+        self.send("abort_release", **retry, reject=True)
+        retry.update(evidence="fresh ref and job audit")
+        state = self.send("abort_release", **retry)
+        self.assertEqual(state["workers"][owner["issue"]]["aborted_releases"], [details, retry])
+
+    def test_abort_release_requires_verified_idle_pre_merge_state(self):
+        owner = self.start()
+        details = self.abort_details(owner)
+        before = self.send("status")
+        for change in (dict(actor="work", host="work"), dict(host="work"), dict(generation=0),
+                       dict(request=True), dict(request=2), dict(grant="old"), dict(claim="old"),
+                       dict(worker="other"), dict(target="test"), dict(decision=""),
+                       dict(decision=details["preparation_proof"]), dict(decision=details["evidence"]),
+                       dict(preparation_proof=details["evidence"]), dict(merged=None),
+                       dict(preparation_proof=""), dict(evidence=""), dict(pr_state="MERGED"),
+                       dict(merged=True), dict(auto_merge=True), dict(auto_deploy=0),
+                       dict(operation_state="QUEUED"), dict(operation_state="UNKNOWN"),
+                       dict(main_now="c" * 40), dict(deployed_now="c" * 40),
+                       dict(deployed_before="unknown", deployed_now="unknown"),
+                       dict(main_before="abc", main_now="abc"), dict(release={}),
+                       dict(main_before="0" * 40, main_now="0" * 40),
+                       dict(no_effect_proof="none"), dict(merge_proof="merged")):
+            with self.subTest(change=change):
+                self.send("abort_release", **dict(details, **change), reject=True)
+        self.assertEqual(self.send("status"), before)
+        self.send("pause", decision="hold")
+        self.send("abort_release", **details, reject=True)
+        self.send("resume", decision="resume")
+        self.expire_slot()
+        self.send("abort_release", **details)
+        self.send("renew", **owner, reject=True)
+        self.assertIsNone(self.send("yield", **owner, evidence="safe stop")["slot"])
+
+    def test_abort_release_archives_no_effect_proof_from_before_renewal(self):
+        owner = self.start()
+        self.send("settle", **owner, evidence="stopped before push", no_effect_proof="audit A")
+        owner["grant"] = self.send("renew", **owner)["slot"]["grant"]
+        self.send("begin", **owner, operation="release", target="prod")
+        details = self.abort_details(owner)
+        self.send("abort_release", **details)
+        worker = self.send("yield", **owner, evidence="handed back")["workers"][owner["issue"]]
+        self.assertNotIn("no_effect_proof", worker)
+        self.assertEqual(worker["aborted_releases"], [dict(details, previous_no_effect_proof="audit A")])
+
     def test_late_result(self):
         owner = self.start()
         self.send("settle", **owner, evidence="aborted", no_effect_proof="checked")
@@ -1237,6 +1320,7 @@ class QueueTests(unittest.TestCase):
         self.send("pin", **pin, reject=True)
         self.send("resume", decision="go")
         pinned = self.send("pin", **pin)["slot"]
+        self.send("abort_release", **dict(self.abort_details(held), request=2), reject=True)
         self.assertEqual((pinned["grant"], pinned["revision"]), (held["grant"], new))
         self.send("pin", **dict(pin, revision="d" * 40), reject=True)
         self.send("settle", **held, evidence="merged", no_effect_proof="none", reject=True)
@@ -1651,6 +1735,7 @@ class QueueTests(unittest.TestCase):
         self.send("settle", **owner, release=dict(release, deployed="b"), evidence="bad", reject=True)
         state = self.send("settle", **owner, release=release, evidence="deployment-42")
         self.assertEqual(state["slot"]["pending"], {"topic": "UNKNOWN"})
+        self.send("abort_release", **self.abort_details(owner), reject=True)
         self.send("yield", **owner, evidence="timeout", reject=True)
         self.send("settle", **owner, evidence="omit", reject=True)
         self.send("settle", **owner, evidence="omit", no_effect_proof="stale", reject=True)
