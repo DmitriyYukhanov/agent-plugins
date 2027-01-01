@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.36.0] - 2027-01-02
+
+### Changed
+
+- Skip repeat reviews of verified idle queues until something changes or a check falls due.
+- Check controller recovery before waiting and measure the cost of scheduled supervision.
+
 ## [1.35.0] - 2027-01-01
 
 ### Changed

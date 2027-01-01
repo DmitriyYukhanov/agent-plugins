@@ -118,6 +118,44 @@ class ProjectTests(unittest.TestCase):
         self.send("done", host="next", **owner, **proof, evidence="done", resolved="question")
         self.assertEqual(self.send("worker_view", host="work", **owner)["assignment"]["phase"], "done")
 
+        # Only a reviewed, time-limited idle decision can survive the next check.
+        now = int(time.time())
+        watch = dict(controller="next", schedule="timer", observed_at=now, next_wake=now + 90,
+                     review_by=now + 3600, clear="plan-v1")
+
+        def check(**changes):
+            return self.send("check", host="watch", role="supervisor", watch=watch | changes)
+
+        self.assertNotIn("idle_digest", check())
+        with self.subTest("shared timer"):
+            self.spec["schedules"]["supervisor"] = "timer"
+            self.save_profile()
+            self.assertNotIn("idle_digest", check())
+        self.spec["schedules"]["supervisor"] = "audit"
+        self.save_profile()
+        cold = self.send("check", host="watch", role="supervisor", watch=watch, policy_digest=None)
+        self.assertEqual(cold["signals"], ["check_next_plan"])
+        watch["reviewed"] = cold["idle_digest"]
+        cached = self.send("check", host="watch", role="supervisor", watch=watch,
+                           policy_digest=cold["policy_digest"])
+        self.assertTrue(cached["quiet"])
+        self.assertTrue(check(next_wake=now + 180)["quiet"])
+        for drift in (dict(clear="reply"), dict(clear=None), dict(controller="control"),
+                      dict(next_wake=None), dict(next_wake=now + 3601), dict(observed_at=now - 120),
+                      dict(review_by=now), dict(review_by=now + 7200)):
+            self.assertIn("state", check(**drift))
+        marked = self.send("check", role="supervisor", watch=watch, marks={"work": "\U0001f7e2"})
+        self.assertEqual(marked["green_rechecks"], ["work"])
+        with self.subTest("unresolved owner mark"):
+            self.assertIn("state", self.send("check", role="supervisor", watch=watch, marks={"work": "\U0001f534"}))
+        self.spec["policy"].append("hold")
+        self.save_profile()
+        self.assertIn("hold", check()["profile"]["policy"])
+        self.assertNotIn("quiet", self.send("check", role="controller", watch=watch))
+        self.send("claim", host="next", issue="org/repo#4", release_required=False,
+                  spec="issue-v1", criteria={"goal": "Outcome"})
+        self.assertNotIn("idle_digest", check())
+
     def test_one_grant_for_two_checks_and_exact_acceptance(self):
         self.send("claim", issue="org/repo#2", release_required=False, spec="issue-v1",
                   refused="Declare acceptance criteria")
@@ -266,6 +304,41 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(stop()["decision"], "block")
         self.send("report", **owner, step=1, evidence="complete")
         self.assertEqual(stop(), {})
+
+
+class SupervisorTests(unittest.TestCase):
+    def test_scheduled_usage_excludes_manual_and_incomplete_turns(self):
+        with tempfile.TemporaryDirectory(prefix="supervisor-") as directory:
+            log = Path(directory) / "supervisor.jsonl"
+            cmd = [sys.executable, "-B", ROOT / "adapters/supervisor_usage.py", log, "watch", "audit"]
+
+            def event(kind, **fields):
+                with log.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(dict(type=kind, payload=fields)) + "\n")
+
+            def measure():
+                return json.loads(subprocess.check_output(cmd, timeout=10))
+
+            trigger = dict(turn_trigger="automation_heartbeat_scheduled")
+            event("event_msg", type="task_started", turn_id="first", turn_attribution=trigger)
+            usage = dict(input_tokens=55, cached_input_tokens=40, output_tokens=4)
+            for _ in range(2):
+                event("token_usage_record", thread_id="watch", turn_id="first", response_id="one",
+                      model="test", usage=usage, turn_token_usage=usage)
+            self.assertIsNone(measure())
+            event("event_msg", type="task_complete", turn_id="first",
+                  last_agent_message="<heartbeat>\n  <automation_id>audit</automation_id>\n</heartbeat>")
+            event("event_msg", type="task_started", turn_id="manual", turn_attribution=dict(turn_trigger="composer"))
+            self.assertEqual(measure(), dict(turn="first", model="test", calls=1, first_uncached=15,
+                                             uncached_input=15, cached_input=40, output=4))
+            self.assertEqual(subprocess.check_output(cmd[:-1] + ["other"]).strip(), b"null")
+            event("event_msg", type="task_started", turn_id="second", turn_attribution=trigger)
+            for i, model in enumerate([None, "test"], 1):
+                event("token_usage_record", thread_id="watch", turn_id="second", response_id=str(i),
+                      model=model, usage=usage, turn_token_usage={k: v * i for k, v in usage.items()})
+            event("event_msg", type="task_complete", turn_id="second",
+                  last_agent_message="<automation_id>audit</automation_id>")
+            self.assertIsNone(measure())
 
 
 class IncidentTests(unittest.TestCase):

@@ -144,6 +144,19 @@ After the saved run time, the controller and supervisor each use ordinary checks
 
 On a full agreed pause, stop both timers only when no operations, deadlines, expected machine results or uncertain effects remain. Preserve the owner decision and recovery route, and respect the verified profile's restrictions. Keep safeguards active while work remains.
 
+## Idle supervision
+
+Keep the controller responsible for routine work. Verify the next controller wake against the actual schedule, target and deadlines. A paused or failed timer cannot cover a deadline. Restore a stopped timer only through its owner after verifying authority, eligible work and no intentional pause or pending approval. Confirm the next run and its result before clearing the gap. A shared outage can delay both roles.
+
+During an authorized schedule review, choose the longest approved interval that still meets the independent recovery deadline during a verified long wait. Preserve normal coverage for active work, unanswered questions, incidents, uncertain delivery, first-run checks or unknown deadlines. Verify a timely return to normal coverage before reducing frequency. Use the existing timer and [host rules](../adapters/codex.md#heartbeat-writes). Never infer a pause from an empty queue.
+
+An existing monitor that can check **before** invoking the model may use supervisor `check` with optional `watch`. Native heartbeats start a turn first. On those turns use the ordinary check unless the evidence is already available. Do not start a monitor, poll or fetch extra history for this shortcut.
+
+- Supply the verified `controller` ID and its `schedule` ID, observation time `observed_at`, confirmed next controller run `next_wake` and fixed `review_by` in Unix seconds. Observe within 60 seconds. Set the cutoff to the earliest of a required review, recovery deadline or external deadline.
+- Set `clear` to a stable fingerprint of verified external evidence only when no work is eligible. Cover the plan disposition, controller health, distinct timers and targets, first runs, chat marks, owner replies, permissions, incidents, open effects and external deadlines. Change the fingerprint on any relevant change. Omit `watch` on missing evidence, open questions, unresolved checks or uncertainty.
+- The first result is a normal check. Save its `idle_digest` in the existing checkpoint only after reviewing the result, including `check_next_plan`. Supply it as `watch.reviewed` for the same interval. Never extend the cutoff on reuse. Discard it on drift or a missed check.
+- Only `quiet: true` permits skipping normal verification and the associated model request. After normal verification, finish silently if nothing changed and no action is due. This compact reply includes the prompt, generation and digest. Any other result, error or unexpected version requires normal verification. A digest alone grants no authority. The caller verifies external facts. The queue checks their binding and freshness and requires a running queue with no slot or unfinished assignment.
+
 ## Milestone transitions
 
 Check the next plan before milestone completion, at the boundary and when eligible work runs out within an open milestone. `check_next_plan` flags a completion with no slot and only explicitly waiting local workers or none left. Verify eligibility independently. Skip repeat requests on unchanged evidence, pauses or pending owner decisions. Report verified results, risks and recovery steps. Accept simulated evidence only within owner delegation and agreed product scope. Continue independently authorized work where allowed. Preserve prohibitions, manual gates and holds.

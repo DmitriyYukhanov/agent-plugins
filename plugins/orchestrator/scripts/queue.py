@@ -1214,6 +1214,37 @@ def queue_review(state, now):
     return review
 
 
+def idle_check(event, state, result, now):
+    """Reuse an externally verified idle interval, never a queue generation alone."""
+    watch = event.get("watch")
+    if (not isinstance(watch, dict) or state["slot"] is not None
+            or any(w["phase"] != "done" for w in state["workers"].values())
+            or event.keys() & {"before_pause", "report_facts", "owner_waits", "handoff_observations"}
+            or any(event.get("marks", {}).values())
+            or result.get("signals", []) not in ([], ["check_next_plan"])):
+        return result
+
+    profile = result["profile"]
+    schedules = profile["schedules"]
+    observed, wake, cutoff = (watch.get(key) for key in ("observed_at", "next_wake", "review_by"))
+    if (not isinstance(schedules, dict) or not identifier(watch.get("clear")) or not identifier(watch.get("schedule"))
+            or watch["schedule"] != schedules.get("controller") or not identifier(schedules.get("supervisor"))
+            or schedules["supervisor"] == schedules["controller"]
+            or watch.get("controller") != profile["roles"]["controller"]
+            or not all(type(t) is int for t in (observed, wake, cutoff))
+            or not now - 60 <= observed <= now < wake <= cutoff):
+        return result
+
+    # A routine wake can move within the reviewed window. The cutoff cannot.
+    policy = result.get("policy_digest") or policy_digest(profile["policy"])
+    digest = policy_digest([VERSION, event["project"], state, profile | {"policy": policy},
+                            watch["clear"], cutoff])
+    if watch.get("reviewed") == digest:
+        return dict(quiet=True, idle_digest=digest, prompt=result["prompt"], generation=state["generation"])
+    result["idle_digest"] = digest
+    return result
+
+
 def run(event, path, *, host_actor=None):
     action = field(event, "action")
     if action == "verify_grant":
@@ -1305,6 +1336,8 @@ def run(event, path, *, host_actor=None):
             observations = supervisor_observations(state.get("observations", []), event.get("report_facts"))
             if observations:
                 result["observations"] = observations
+            if "watch" in event:
+                return idle_check(event, state, result, int(time.time()))
         return result
     if action == "settings":
         return settings(event.get("layers", []))
