@@ -122,6 +122,9 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Older writers can accept the previous result on a fresh claim.
+    if any(w.get("completions") and w["phase"] != "done" for w in state["workers"].values()):
+        return 10
     # Earlier writers accept callbacks against a superseded specification.
     if any("spec" in w.get("acceptance", {}) for w in state["workers"].values()):
         return 9
@@ -187,6 +190,27 @@ def record_criteria(worker, event, *, amend=False):
     return missing
 
 
+def reopen(worker, event):
+    """Replace a finished claim without reviving its grants, callbacks or acceptance credit."""
+    require(worker["phase"] == "done", "Only completed work can reopen")
+    decision = field(event, "decision")
+    history = worker.get("completions", [])
+    require(all(row["decision"] != decision for row in history), "Decision already used")
+    plan = worker.get("acceptance", {})
+    spec = field(event, "spec")
+    require(spec == plan.get("spec", spec), "Acceptance spec mismatch")
+    require(not event.keys() & {"revision", "criterion_evidence", "release", "release_required", "grant"},
+            "Reopen without grants or credit")
+    fresh = {key: worker[key] for key in ("worker", "release_required", "release", "previous_releases",
+                                         "aborted_releases") if key in worker}
+    prior = {key: value for key, value in worker.items() if key not in fresh and key != "completions"}
+    prior.update(decision=decision, revision=worker.get("release", {}).get("revision", plan.get("revision")))
+    fresh.update(claim=str(uuid.uuid4()), phase="local", completions=[*history, prior],
+                 acceptance=dict(criteria=plan.get("criteria", {}), spec=spec, revision=None))
+    record_criteria(fresh, event, amend=True)
+    return fresh
+
+
 def acceptance_handoff(state, worker, slot, event):
     owner_wait = (identifier(event.get("owner_wait")) or
                   worker.get("indicator", {}).get("status") == "owner")
@@ -205,6 +229,8 @@ def acceptance_handoff(state, worker, slot, event):
     release = worker.get("release") if done else (slot or {}).get("release")
     if release:
         require(event.get("revision") == release["revision"], "Acceptance revision must match the release")
+    if done and worker.get("completions"):
+        check_revision((row for row in worker["completions"] if row["revision"]), event["revision"])
     if done or not missing:
         require(not missing, "Acceptance missing criteria: " + ", ".join(missing))
         return
@@ -234,16 +260,16 @@ def check_git_id(value, previous):
         require(len(value) == (40 if len(previous) == 40 else 64), "Git ID format changed")
 
 
-def check_revision(worker, candidate):
+def check_revision(history, candidate):
     candidate = candidate.casefold()
-    for prior in releases(worker):
+    for prior in history:
         old = prior["revision"].casefold()
         # Legacy Git records may have only a prefix. Never accept another abbreviation.
         if re.fullmatch(r"[a-f0-9]{4,64}", old):
             check_git_id(candidate, old)
-            require(not candidate.startswith(old), "Revision already deployed or ambiguous")
+            require(not candidate.startswith(old), "Revision matches a previous result or ambiguous Git ID")
         else:
-            require(candidate != old, "Revision already deployed")
+            require(candidate != old, "Revision matches a previous result")
 
 
 def sent_ids(release):
@@ -392,6 +418,11 @@ def transition(state, event, now, *, host_actor=None):
         del workers[issue]
         return state
     session = field(event, "worker")
+    if action == "reopen":
+        require(session == worker.get("worker"), "Wrong worker")
+        require(not state["paused"] and not state["slot"], "Paused or slot occupied")
+        workers[issue] = reopen(worker, event)
+        return state
     if action == "bind":
         require(worker["phase"] == "launching" and session not in state["roles"].values()
                 and all(w.get("worker") != session for w in workers.values()), "Already bound")
@@ -509,7 +540,7 @@ def transition(state, event, now, *, host_actor=None):
             if key == "tree":
                 check_git_id(value, event["corrects"])
             else:
-                check_revision(worker, value)
+                check_revision(releases(worker), value)
             worker["correction"] = {"corrects": event["corrects"], key: value,
                                     "decision": field(event, "decision")}
         elif kind == "release":
@@ -569,7 +600,7 @@ def transition(state, event, now, *, host_actor=None):
             proof = field(event, "evidence")
             check_git_id(revision, slot["tree"])
             require(revision.casefold() != slot["tree"].casefold(), "Expected the merged commit ID")
-            check_revision(worker, revision)
+            check_revision(releases(worker), revision)
             if action == "pin":
                 require(slot["expires"] > now and "revision" not in slot, "Cannot pin this merge")
             else:
@@ -1075,7 +1106,7 @@ def worker_context(event, path, host_actor):
     policy = configured["policy"]
     digest = policy_digest(policy)
     assignment = {key: value for key, value in worker.items()
-                  if key not in ("claim", "worker", "previous_releases", "aborted_releases",
+                  if key not in ("claim", "worker", "completions", "previous_releases", "aborted_releases",
                                  "resolved_owner_waits", "acceptance_attempt")}
     result = dict(identity, controller=controller, generation=state["generation"], paused=state["paused"],
                   decision=state.get("decision"), source=configured["source"], settings=configured["settings"],
@@ -1431,7 +1462,7 @@ def brief_state(state):
             workers[issue] = {key: worker[key] for key in ("worker", "claim", "phase") if key in worker}
         else:
             workers[issue] = {key: value for key, value in worker.items()
-                              if key not in ("previous_releases", "aborted_releases", "acceptance_attempt",
+                              if key not in ("completions", "previous_releases", "aborted_releases", "acceptance_attempt",
                                              "resolved_owner_waits")}
     brief = dict(state, workers=workers)
     brief.pop("observations", None)
@@ -1464,7 +1495,7 @@ if __name__ == "__main__":
         if action == "check":
             response["brief"] = True
         elif args.brief or (not args.full and action in (
-                "enroll", "pause", "resume", "claim", "adopt", "bind", "transfer", "cancel", "criteria",
+                "enroll", "pause", "resume", "claim", "adopt", "reopen", "bind", "transfer", "cancel", "criteria",
                 "expect", "report", "recover",
                 "indicate", "request", "reserve", "withdraw", "grant", "begin", "renew")):
             if action == "status":
