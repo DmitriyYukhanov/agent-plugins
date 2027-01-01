@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.34.1] - 2026-12-31
+
+### Changed
+
+- Shorten the end-to-end checks for handoffs, recovery and releases.
+
 ## [1.34.0] - 2026-12-31
 
 ### Changed

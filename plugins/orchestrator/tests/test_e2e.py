@@ -1,0 +1,249 @@
+"""Exercise the installed commands against disposable projects. No live sessions or sends."""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+QUEUE = ROOT / "scripts/queue.py"
+VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))["version"]
+SCOPE = dict(operation="verify", target="sandbox")
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="orchestrator-e2e-")
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.db = self.home / ".orchestrator/state.sqlite"
+        self.profile = self.db.parent / "projects/board.json"
+        self.profile.parent.mkdir(parents=True)
+        self.spec = dict(project="board", schema=1, plugin_major=1, source="org/repo#1",
+                         roles=dict(controller="control", supervisor="watch", planner="plan"),
+                         schedules={"controller": "timer"}, policy=["sandbox only"])
+        self.save_profile()
+        self.generation = 0
+        self.send("enroll", source=self.spec["source"], **self.spec["roles"])
+        self.send("resume", decision="approved", decision_at=1)
+
+    def save_profile(self):
+        self.profile.write_text(json.dumps(self.spec), encoding="utf-8")
+
+    def send(self, action, *, host="control", refused=None, **fields):
+        event = dict(project="board", action=action, actor=host, generation=self.generation) | fields
+        proc = subprocess.run([sys.executable, "-B", QUEUE, "--db", self.db],
+                              env=dict(os.environ, CODEX_THREAD_ID=host), input=json.dumps(event),
+                              text=True, capture_output=True, timeout=10)
+        if refused:
+            self.assertEqual(proc.returncode, 1, action)
+            self.assertIn(refused, proc.stderr)
+            return
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        reply = json.loads(proc.stdout)
+        self.assertEqual(reply["version"], VERSION)
+        result = reply["result"]
+        self.generation = result.get("generation", self.generation)
+        return result
+
+    def assign(self, worker="work", issue="org/repo#2", release=False, **fields):
+        claim = self.send("claim", issue=issue, release_required=release, **fields)["workers"][issue]
+        owner = dict(issue=issue, worker=worker, claim=claim["claim"])
+        self.send("bind", **owner, observed_model=claim["launch"]["model"],
+                  observed_effort=claim["launch"]["thinking"])
+        return owner
+
+    def test_interrupted_handoff_then_controller_transfer(self):
+        owner = self.assign()
+        step = dict(step=1, turn="first")
+        self.send("expect", **owner, **step)
+        observed = dict(step, newest_turn="first", status="idle", evidence="host")
+        check = self.send("check", role="controller", handoff_observations={"work": observed})
+        self.assertEqual(check["missing_handoff_results"], ["work"])
+        self.send("recover", **owner, **observed, generation=self.generation - 1, refused="Read status again")
+        self.send("recover", **owner, **observed)
+        self.send("recover", **owner, **observed, refused="already attempted")
+        self.send("indicate", host="work", **owner, status="owner", evidence="question")
+        self.send("pause", decision="transfer", decision_at=2)
+        transfer = dict(controller="next", evidence="approved")
+        self.spec["roles"]["controller"] = "next"
+        self.save_profile()
+        self.send("transfer", **transfer, refused="Unsafe controller transfer")
+        self.spec["roles"]["controller"] = "control"
+        self.save_profile()
+        before = self.send("report", **owner, step=1, evidence="stopped")
+        self.spec["roles"]["controller"] = "next"
+        self.save_profile()
+        self.send("worker_view", **owner, host="work", refused="Profile mismatch")
+        self.send("transfer", **transfer)
+        cold = self.send("check", host="next", role="controller", policy_digest=None)
+        self.assertTrue(cold["state"]["paused"])
+        self.assertEqual(cold["profile"]["schedules"], self.spec["schedules"])
+        self.assertEqual(cold["state"]["workers"], before["workers"])
+        self.assertEqual(self.send("worker_view", host="work", **owner)["controller"], "next")
+        self.send("resume", decision="old", decision_at=3, refused="Wrong controller")
+        self.send("resume", host="next", decision="new", decision_at=3)
+        self.send("done", host="next", **owner, evidence="done", refused="Resolve owner wait")
+        self.send("done", host="next", **owner, evidence="done", resolved="question")
+        self.assertEqual(self.send("worker_view", host="work", **owner)["assignment"]["phase"], "done")
+
+    def test_one_grant_for_two_checks_and_exact_acceptance(self):
+        owner = self.assign(revision="build", criteria={"smoke": "Smoke", "load": "Load"})
+        plan = dict(environment="test", decision="approved", seconds=300, steps=["smoke", "load"])
+        slot = self.send("reserve", **owner, **SCOPE, request=1, kind="check", series=plan)["slot"]
+        held = dict(owner, grant=slot["grant"])
+        self.send("begin", **held, **SCOPE)
+        self.send("worker_view", **owner, host="other", refused="Wrong host session")
+        message = self.send("message", **owner, event="GRANT", signal=True,
+                            details=dict(authority="approved", stop_condition="new risk"))
+        signal = json.loads(message["message"])
+        self.assertNotIn("series", signal)
+        for key, value in dict(owner, project="board", event="GRANT", request=1, grant=slot["grant"]).items():
+            self.assertEqual(signal.get(key), value, key)
+        view = self.send("worker_view", host="work", **owner, grant=signal["grant"])
+        self.assertEqual(view["slot"]["series"], plan)
+        journal = dict(held, **SCOPE, expires=signal["expires"], host="work")
+        evidence = {}
+        for step in plan["steps"]:
+            self.assertTrue(self.send("series_start", **journal, step=step)["start"])
+            self.send("series_start", **journal, step=step, refused="Unconfirmed")
+            evidence[step] = "log-" + step
+            self.assertTrue(self.send("series_finish", **journal, step=step, evidence=evidence[step])["recorded"])
+        self.send("settle", **held, evidence="checked", series_step="load")
+        result = dict(held, request=1, evidence="accepted", revision="build")
+        self.send("done", **result, criterion_evidence={"smoke": "log-smoke"}, refused="missing criteria")
+        self.send("done", **dict(result, revision="other"), criterion_evidence=evidence, refused="revision")
+        self.send("done", **result, criterion_evidence=evidence)
+        final = self.send("status")["board"]
+        self.assertIsNone(final["slot"])
+        self.assertTrue(final["workers"][owner["issue"]]["acceptance"]["complete"])
+
+    def test_busy_slot_and_interrupted_series_yield_to_waiter(self):
+        first = self.assign()
+        other = self.assign("second", "org/repo#3")
+        request = dict(SCOPE, request=1, kind="check")
+        plan = dict(environment="test", decision="approved", seconds=300, steps=["smoke", "load"])
+        slot = self.send("reserve", **first, **request, series=plan)["slot"]
+        held = dict(first, grant=slot["grant"])
+        self.send("begin", **held, **SCOPE)
+        self.send("series_start", **held, **SCOPE, host="work", expires=slot["expires"], step="smoke")
+        self.send("reserve", **other, **request, refused="slot occupied")
+        self.send("request", **other, **request)
+        self.send("yield", **held, evidence="lost", refused="Reconcile")
+        self.send("settle", **held, evidence="lost", series_step="smoke", refused="reconciliation")
+        self.send("settle", **held, evidence="stopped", series_step="smoke", reconciliation="audit")
+        self.send("yield", **held, evidence="safe", yield_reason="dependency")
+        self.assertEqual(self.send("check", role="controller")["signals"], ["waiting_with_free_slot"])
+        self.assertEqual(self.send("grant", **other, request=1)["slot"]["worker"], "second")
+
+    def test_uncertain_delivery_then_pinned_correction(self):
+        owner = self.assign(release=True)
+        scope = dict(operation="release", target="sandbox")
+        old, tree, new = "a" * 40, "b" * 40, "c" * 40
+        slot = self.send("reserve", **owner, **scope, request=1, kind="release")["slot"]
+        held = dict(owner, grant=slot["grant"])
+        self.send("begin", **held, **scope)
+        receipt = dict(destination="feed", revision=old, result="UNKNOWN")
+        release = dict(revision=old, deployed=old, verified=True, proof="live", required=["feed"], receipts=[receipt])
+        pending = self.send("settle", **held, evidence="live", release=release)
+        self.assertEqual(pending["slot"]["pending"], {"feed": "UNKNOWN"})
+        self.send("yield", **held, evidence="lost", refused="Reconcile")
+        receipt.update(result="SENT", message_id=1)
+        self.send("settle", **held, evidence="live", release=release, refused="reconciliation")
+        receipt["reconciliation"] = "history"
+        self.send("settle", **held, evidence="live", release=release)
+        self.send("yield", **held, evidence="pilot")
+        slot = self.send("reserve", **owner, **scope, kind="correction", request=2,
+                         tree=tree, corrects=old, decision="fix")["slot"]
+        held = dict(owner, grant=slot["grant"])
+        self.send("begin", **held, **scope, tree=tree)
+        fixed = dict(revision=new, deployed=new, verified=True, proof="fixed", required=[], skip_reason="internal")
+        self.send("settle", **held, evidence="early", release=fixed, refused="Unpinned")
+        self.send("pin", **held, request=2, tree=tree, revision=new, evidence="merged")
+        self.send("settle", **held, evidence="live", release=fixed)
+        self.send("done", **held, release=fixed, evidence="accepted")
+        worker = self.send("status")["board"]["workers"][owner["issue"]]
+        self.assertEqual(worker["previous_releases"], [release])
+        self.assertEqual(worker["release"], fixed)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "Requires PowerShell 7")
+    def test_documented_grant_check_rejects_replay_after_pause(self):
+        owner = self.assign()
+        slot = self.send("reserve", **owner, **SCOPE, kind="shared", request=1)["slot"]
+        self.send("begin", **owner, **SCOPE, grant=slot["grant"])
+        request = dict(owner, **SCOPE, project="board", action="verify_grant",
+                       grant=slot["grant"], expires=slot["expires"])
+        adapter = (ROOT / "adapters/codex.md").read_text("utf-8")
+        block, = re.findall(r"```powershell\n(\$queueReply = .*?)\n```", adapter, re.S)
+        script = self.home / "check.ps1"
+        script.write_text("param($queueScript,$db,$loadedVersion)\n$queueArgs = @('--db',$db)\n"
+                          "$verifyGrant = $env:REQUEST | ConvertFrom-Json -AsHashtable\n" + block, encoding="utf-8")
+
+        def verify():
+            return subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", script, QUEUE, self.db, VERSION],
+                                  env=dict(os.environ, CODEX_THREAD_ID="work", REQUEST=json.dumps(request),
+                                           PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"]),
+                                  text=True, capture_output=True, timeout=15)
+
+        valid = verify()
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.send("pause", decision="hold", decision_at=2)
+        paused = verify()
+        self.assertNotEqual(paused.returncode, 0)
+        self.assertIn("No matching active grant", paused.stderr)
+
+    def test_installed_stop_hook_only_until_report(self):
+        owner = self.assign()
+        self.send("expect", **owner, step=1, turn="job")
+        hook = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))["hooks"]["Stop"][0]["hooks"][0]
+        env = dict(os.environ, CODEX_THREAD_ID="work", PLUGIN_ROOT=str(ROOT),
+                   HOME=str(self.home), USERPROFILE=str(self.home))
+        if os.name == "nt":
+            pythonw = Path(sys.executable).with_name("pythonw.exe")
+            if not pythonw.is_file():
+                self.skipTest("Requires pythonw.exe")
+            env["ORCHESTRATOR_STOP_PYTHONW"] = str(pythonw)
+            command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", hook["commandWindows"]]
+        else:
+            command = ["/bin/sh", "-c", hook["command"]]
+
+        def stop():
+            event = dict(hook_event_name="Stop", session_id="work", turn_id="job",
+                         stop_hook_active=False, permission_mode="default")
+            proc = subprocess.run(command, input=json.dumps(event), env=env, cwd=self.home, text=True,
+                                  capture_output=True, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout or "{}")
+
+        self.assertEqual(stop()["decision"], "block")
+        self.send("report", **owner, step=1, evidence="complete")
+        self.assertEqual(stop(), {})
+
+
+class IncidentTests(unittest.TestCase):
+    def test_concurrent_checks_wake_once_and_ignore_recovered_episode(self):
+        with tempfile.TemporaryDirectory(prefix="orchestrator-incident-") as directory:
+            command = [sys.executable, "-B", ROOT / "scripts/incident.py", "--directory", directory, "board", "sensor"]
+            now = time.time_ns() // 1_000_000 - 1000
+
+            def call(*args):
+                proc = subprocess.run([*command, *map(str, args)], text=True, capture_output=True, timeout=10,
+                                      input=json.dumps(dict(episode=1, observed_at=now)))
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return proc.stdout.strip()
+
+            self.assertEqual(call("configure", 60000), "OK")
+            self.assertEqual(call("observe", 1, now, "active"), "OK")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertCountEqual(pool.map(call, ["check", "check"]), ["WAKE", "SKIP"])
+            self.assertEqual(call("observe", 1, now + 1, "recovered"), "OK")
+            self.assertEqual(call("check"), "SKIP")
+            self.assertEqual(call("observe", 2, now + 2, "active"), "OK")
