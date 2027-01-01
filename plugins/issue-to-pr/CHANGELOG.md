@@ -5,6 +5,12 @@ All notable changes to the **issue-to-pr** plugin will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [9.16.0] - 2027-01-01
+
+### Changed
+
+- Check the reviewed work against the current issue before merging and keep unfinished issues open.
+
 ## [9.15.0] - 2026-12-30
 
 ### Changed

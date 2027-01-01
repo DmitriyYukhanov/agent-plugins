@@ -52,9 +52,12 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(reply["version"], VERSION)
         result = reply["result"]
         self.generation = result.get("generation", self.generation)
+        self.review = reply.get("review")
         return result
 
     def assign(self, worker="work", issue="org/repo#2", release=False, **fields):
+        fields.setdefault("spec", "issue-v1")
+        fields.setdefault("criteria", {"goal": "Outcome"})
         claim = self.send("claim", issue=issue, release_required=release, **fields)["workers"][issue]
         owner = dict(issue=issue, worker=worker, claim=claim["claim"])
         self.send("bind", **owner, observed_model=claim["launch"]["model"],
@@ -69,6 +72,24 @@ class ProjectTests(unittest.TestCase):
         check = self.send("check", role="controller", handoff_observations={"work": observed})
         self.assertEqual(check["missing_handoff_results"], ["work"])
         self.send("recover", **owner, **observed, generation=self.generation - 1, refused="Read status again")
+        other = self.assign("second", "org/repo#3")
+        slot = self.send("reserve", **other, **SCOPE, request=1, kind="check")["slot"]
+        busy = self.send("check", role="controller", handoff_observations={"work": observed})
+        self.assertEqual(busy["deferred_handoff_results"], ["work"])
+        self.assertNotIn("missing_handoff_results", busy)
+        self.send("recover", **owner, **observed, refused="slot is occupied")
+        self.send("yield", **other, grant=slot["grant"], evidence="idle", spec="issue-v1", yield_reason="pause")
+        self.assertIn("work", self.review["handoff_rechecks"])
+        self.send("criteria", **other, spec="issue-v2", revision="build", reset=True)
+        self.send("reserve", **other, **SCOPE, request=2, kind="check", refused="acceptance wait")
+        self.send("indicate", **other, status="working", evidence="approved",
+                  resume_wait=dict(reason="pause", request=1, evidence="idle"))
+        slot = self.send("reserve", **other, **SCOPE, request=2, kind="check")["slot"]
+        self.send("yield", **other, grant=slot["grant"], evidence="question", spec="issue-v2",
+                  revision="build", owner_wait="Q", criterion_evidence={"goal": "test"})
+        self.send("reserve", **other, **SCOPE, request=3, kind="check", refused="acceptance wait")
+        self.send("done", **other, request=2, evidence="answer", resolved="Q", spec="issue-v2",
+                  revision="build")
         self.send("recover", **owner, **observed)
         self.send("recover", **owner, **observed, refused="already attempted")
         self.send("indicate", host="work", **owner, status="owner", evidence="question")
@@ -91,12 +112,24 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.send("worker_view", host="work", **owner)["controller"], "next")
         self.send("resume", decision="old", decision_at=3, refused="Wrong controller")
         self.send("resume", host="next", decision="new", decision_at=3)
-        self.send("done", host="next", **owner, evidence="done", refused="Resolve owner wait")
-        self.send("done", host="next", **owner, evidence="done", resolved="question")
+        proof = dict(spec="issue-v1", revision="build", criterion_evidence={"goal": "test"})
+        self.send("criteria", host="next", **owner, **proof)
+        self.send("done", host="next", **owner, **proof, evidence="done", refused="Resolve owner wait")
+        self.send("done", host="next", **owner, **proof, evidence="done", resolved="question")
         self.assertEqual(self.send("worker_view", host="work", **owner)["assignment"]["phase"], "done")
 
     def test_one_grant_for_two_checks_and_exact_acceptance(self):
-        owner = self.assign(revision="build", criteria={"smoke": "Smoke", "load": "Load"})
+        self.send("claim", issue="org/repo#2", release_required=False, spec="issue-v1",
+                  refused="Declare acceptance criteria")
+        owner = self.assign(criteria={"smoke": "Smoke", "load": "Load"})
+        view = self.send("worker_view", host="work", **owner)["assignment"]["acceptance"]
+        self.assertIsNone(view["revision"])
+        self.send("done", **owner, spec="issue-v1", evidence="early", refused="revision")
+        self.send("criteria", **owner, spec="issue-v1", revision="build", criterion_evidence={"load": "old"})
+        change = dict(owner, spec="issue-v2", revision="build")
+        self.send("criteria", **change, refused="reset")
+        self.send("criteria", **change, reset=True)
+        self.send("criteria", **change, criteria={"load": "Skipped"}, refused="cannot change")
         plan = dict(environment="test", decision="approved", seconds=300, steps=["smoke", "load"])
         slot = self.send("reserve", **owner, **SCOPE, request=1, kind="check", series=plan)["slot"]
         held = dict(owner, grant=slot["grant"])
@@ -118,7 +151,10 @@ class ProjectTests(unittest.TestCase):
             evidence[step] = "log-" + step
             self.assertTrue(self.send("series_finish", **journal, step=step, evidence=evidence[step])["recorded"])
         self.send("settle", **held, evidence="checked", series_step="load")
-        result = dict(held, request=1, evidence="accepted", revision="build")
+        result = dict(held, request=1, evidence="accepted", revision="build", spec="issue-v2")
+        details = dict(request=1, grant=slot["grant"], evidence="old", revision="build",
+                       spec="issue-v1", criterion_evidence=evidence)
+        self.send("message", **owner, host="work", event="DONE", details=details, refused="spec")
         self.send("done", **result, criterion_evidence={"smoke": "log-smoke"}, refused="missing criteria")
         self.send("done", **dict(result, revision="other"), criterion_evidence=evidence, refused="revision")
         self.send("done", **result, criterion_evidence=evidence)
@@ -140,8 +176,8 @@ class ProjectTests(unittest.TestCase):
         self.send("yield", **held, evidence="lost", refused="Reconcile")
         self.send("settle", **held, evidence="lost", series_step="smoke", refused="reconciliation")
         self.send("settle", **held, evidence="stopped", series_step="smoke", reconciliation="audit")
-        self.send("yield", **held, evidence="safe", yield_reason="dependency")
-        self.assertEqual(self.send("check", role="controller")["signals"], ["waiting_with_free_slot"])
+        self.send("yield", **held, evidence="safe", spec="issue-v1", yield_reason="dependency")
+        self.assertEqual(self.review["signals"], ["waiting_with_free_slot"])
         self.assertEqual(self.send("grant", **other, request=1)["slot"]["worker"], "second")
 
     def test_uncertain_delivery_then_pinned_correction(self):
@@ -160,7 +196,9 @@ class ProjectTests(unittest.TestCase):
         self.send("settle", **held, evidence="live", release=release, refused="reconciliation")
         receipt["reconciliation"] = "history"
         self.send("settle", **held, evidence="live", release=release)
-        self.send("yield", **held, evidence="pilot")
+        self.send("criteria", **owner, spec="issue-v1", revision=old)
+        self.send("yield", **held, spec="issue-v1", revision=old, evidence="pilot", yield_reason="local",
+                  conditions="pilot")
         slot = self.send("reserve", **owner, **scope, kind="correction", request=2,
                          tree=tree, corrects=old, decision="fix")["slot"]
         held = dict(owner, grant=slot["grant"])
@@ -169,7 +207,9 @@ class ProjectTests(unittest.TestCase):
         self.send("settle", **held, evidence="early", release=fixed, refused="Unpinned")
         self.send("pin", **held, request=2, tree=tree, revision=new, evidence="merged")
         self.send("settle", **held, evidence="live", release=fixed)
-        self.send("done", **held, release=fixed, evidence="accepted")
+        self.send("criteria", **owner, revision=new, spec="issue-v1", reset=True)
+        self.send("done", **held, release=fixed, evidence="accepted", revision=new, spec="issue-v1",
+                  criterion_evidence={"goal": "live"})
         worker = self.send("status")["board"]["workers"][owner["issue"]]
         self.assertEqual(worker["previous_releases"], [release])
         self.assertEqual(worker["release"], fixed)

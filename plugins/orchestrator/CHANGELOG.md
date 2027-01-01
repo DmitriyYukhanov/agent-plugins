@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.35.0] - 2027-01-01
+
+### Changed
+
+- Carry the agreed criteria from assignment through review and reject results for an outdated specification.
+- Defer interrupted work while the shared slot is busy and show the next checks when it clears.
+
 ## [1.34.1] - 2026-12-31
 
 ### Changed

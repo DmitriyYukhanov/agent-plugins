@@ -3,8 +3,8 @@
 A plugin for Claude Code and Codex that drives a GitHub issue from triage to a merge-ready pull
 request through a gated pipeline. The input can be a **bare issue**, a **card on a
 GitHub Projects (v2) board**, or a **plain request with no issue yet**; the skill drafts
-one first. The PR always links the issue so it auto-closes on merge; board cards advance
-as work progresses.
+one first. The PR links the issue. Partial work and pending acceptance checks keep it open.
+The reviewer checks the result against the issue and its linked decisions.
 
 ## Host compatibility
 
@@ -96,7 +96,8 @@ configured `auto_merge_limits` require owner review.
   Unexplained flagged files are unstaged before the run stops; working files stay on disk.
 - **Beyond a single issue.** A plain request with no number is drafted into an issue and run.
 - **A careful merge gate.** Merge happens only on your explicit in-session approval, never on
-  the turn the PR opens. The merge script refuses a head the gates never ran against, a review
+  the turn the PR opens. The merge script checks acceptance against the issue, target branch and reviewed head.
+  It refuses a head the gates never ran against, a review
   requesting changes, an unresolved review thread from anyone and a CodeRabbit review still in
   progress, and passes `--match-head-commit`, so a commit landing after the diff you
   were shown stops the merge rather than shipping unseen. If GitHub refuses the merge, its own

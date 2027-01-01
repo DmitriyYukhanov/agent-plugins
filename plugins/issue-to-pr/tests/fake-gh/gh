@@ -45,7 +45,8 @@ case "${1:-} ${2:-}" in
   "pr view")
     case "$*" in
       *reviewDecision*) # merge: head sha, review decision, base, PR number, node id
-        tail="PR_node12"
+        tail=$'PR_node12\tclose'
+        if [ "$scenario" = nonclosing ]; then tail=$'PR_node12\topen'; fi
         case "$scenario" in
           pr-unreadable) exit 1 ;;
           review-changes-requested) printf '%s\tCHANGES_REQUESTED\tmain\t12\t%s\n' "$SHA" "$tail" ;;
@@ -78,6 +79,8 @@ case "${1:-} ${2:-}" in
     serve user $'octo\n'
     ;;
   "issue view") # headless: the issue's label names
+    serve spec spec || exit 1
+    printf "\n"
     serve "labels-${3:-}"
     ;;
   "api graphql") # bots and merge: review threads as TSV, or a reply / resolve mutation

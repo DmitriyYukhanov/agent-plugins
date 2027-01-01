@@ -14,12 +14,50 @@ mk_worktree() { # repo branch -> worktree at repo-worktrees/issue-6 with one pus
   printf '%s' "$wt"
 }
 
+record_acceptance() {
+  local base=main
+  if [ "$FAKE_GH_SCENARIO" = stacked-base ]; then base=feat/issue-5-parent; fi
+  printf 'Accepted #6 PR12 %s %s %s %s evidence\n' "$base" "$SHA_OK" "$(printf 'spec\n' | git hash-object --stdin)" "$1" >"$(run_dir_of "$PWD" feat/issue-6-x)/notes.md"
+}
+
+test_merge_requires_current_acceptance_and_keeps_stages_open() {
+  merge_setup happy
+  local notes
+  notes="$(run_dir_of "$WT" feat/issue-6-x)/notes.md"
+  : >"$notes"
+  run_plain
+  assert_key "$OUT" STOP_REASON acceptance-unverified
+  record_acceptance issue
+  export FAKE_GH_SCENARIO=stacked-base
+  run_plain
+  assert_key "$OUT" STOP_REASON acceptance-unverified
+  export FAKE_GH_SCENARIO=happy
+  sed -i 's/evidence$/\r /' "$notes"
+  run_plain
+  assert_key "$OUT" STOP_REASON acceptance-unverified
+  record_acceptance issue
+  export FAKE_GH_FIX="$TEST_TMPDIR"
+  printf revised >"$TEST_TMPDIR/spec"
+  run_auto
+  assert_key "$OUT" STOP_REASON acceptance-unverified
+  printf spec >"$TEST_TMPDIR/spec"
+  record_acceptance stage
+  run_plain
+  assert_key "$OUT" STOP_REASON issue-would-close
+  assert_gh_not_called "pr merge"
+  export FAKE_GH_SCENARIO=nonclosing
+  run_plain
+  assert_rc 0
+  assert_key "$OUT" ACCEPTANCE stage
+}
+
 merge_setup() { # scenario [receipt-gates] -> cwd in the worktree, receipt for SHA_OK written
   REPO=$(init_repo_with_remote)
   WT=$(mk_worktree "$REPO" feat/issue-6-x)
   enter "$WT"
   use_fake_gh "$1"
   write_receipt "$REPO" feat/issue-6-x "$SHA_OK" "${2:-test}"
+  record_acceptance issue
 }
 
 cleanup_setup() { # scenario -> cwd in the main checkout, worktree on feat/issue-6-x
@@ -37,7 +75,7 @@ test_merge_squashes_the_head_the_receipt_covers() {
   assert_rc 0
   assert_key "$OUT" MERGED true
   assert_key "$OUT" BASE_IS_DEFAULT true
-  assert_gh_called "pr merge feat/issue-6-x --squash --match-head-commit $SHA_OK"
+  assert_gh_called "pr merge 12 --squash --match-head-commit $SHA_OK"
 }
 
 test_merge_reports_a_non_default_base() {
@@ -508,7 +546,7 @@ test_auto_merge_merges_a_clean_run_at_or_under_the_threshold() {
   run_script finish.sh merge 6 --branch feat/issue-6-x --auto standard --tier trivial
   assert_rc 0
   assert_key "$OUT" MERGED true
-  assert_gh_called "pr merge feat/issue-6-x --squash --match-head-commit $SHA_OK"
+  assert_gh_called "pr merge 12 --squash --match-head-commit $SHA_OK"
 }
 
 test_auto_merge_without_human_paths_configured_still_merges() {
@@ -639,6 +677,7 @@ test_auto_merge_refuses_an_empty_diff() {
   enter "$wt"
   use_fake_gh happy
   write_receipt "$repo" feat/issue-6-x "$SHA_OK"
+  record_acceptance issue
   run_script finish.sh merge 6 --branch feat/issue-6-x --auto trivial --tier trivial
   assert_rc 2
   assert_key "$OUT" STOP_REASON auto-diff-empty
@@ -680,7 +719,7 @@ assert_headless_stop() { # reason msg
 run_auto() { run_script finish.sh merge 6 --branch feat/issue-6-x --auto trivial --tier trivial; }
 run_plain() { run_script finish.sh merge 6 --branch feat/issue-6-x; }
 
-test_attended_merge_reads_the_labels_and_nothing_else() {
+test_attended_merge_reads_issue_and_labels_once() {
   headless_setup bug
   comment 6 100 octo "$(report waiting 12 "$SHA_OK")" "stopped"
   run_plain
@@ -800,7 +839,7 @@ test_headless_plain_merge_takes_the_owner_word_on_the_pr() {
   run_plain
   assert_rc 0
   assert_key "$OUT" MERGED true
-  assert_gh_called "pr merge feat/issue-6-x --squash --match-head-commit $SHA_OK"
+  assert_gh_called "pr merge 12 --squash --match-head-commit $SHA_OK"
   assert_gh_called "issues/6/comments --paginate" "the issue thread must be read past its first page"
   assert_gh_called "issues/12/comments --paginate" "the PR thread must be read past its first page"
 }
