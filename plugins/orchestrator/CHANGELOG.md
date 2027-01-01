@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.37.0] - 2027-01-02
+
+### Changed
+
+- Correct completed work in the original issue and chat while preserving earlier results.
+- Check visual changes on the rendered result and reuse evidence only for unchanged inputs.
+- Keep project findings in local reports and stop forwarding them to plugin maintainers.
+
 ## [1.36.0] - 2027-01-02
 
 ### Changed

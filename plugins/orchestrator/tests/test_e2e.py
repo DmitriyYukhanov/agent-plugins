@@ -159,12 +159,15 @@ class ProjectTests(unittest.TestCase):
     def test_one_grant_for_two_checks_and_exact_acceptance(self):
         self.send("claim", issue="org/repo#2", release_required=False, spec="issue-v1",
                   refused="Declare acceptance criteria")
+        original, fixed = "a" * 40, "b" * 40
         owner = self.assign(criteria={"smoke": "Smoke", "load": "Load"})
+        self.send("expect", **owner, step=1, turn="first", delivered="receipt")
+        self.send("report", **owner, step=1, evidence="result")
         view = self.send("worker_view", host="work", **owner)["assignment"]["acceptance"]
         self.assertIsNone(view["revision"])
         self.send("done", **owner, spec="issue-v1", evidence="early", refused="revision")
-        self.send("criteria", **owner, spec="issue-v1", revision="build", criterion_evidence={"load": "old"})
-        change = dict(owner, spec="issue-v2", revision="build")
+        self.send("criteria", **owner, spec="issue-v1", revision=original, criterion_evidence={"load": "old"})
+        change = dict(owner, spec="issue-v2", revision=original)
         self.send("criteria", **change, refused="reset")
         self.send("criteria", **change, reset=True)
         self.send("criteria", **change, criteria={"load": "Skipped"}, refused="cannot change")
@@ -189,8 +192,8 @@ class ProjectTests(unittest.TestCase):
             evidence[step] = "log-" + step
             self.assertTrue(self.send("series_finish", **journal, step=step, evidence=evidence[step])["recorded"])
         self.send("settle", **held, evidence="checked", series_step="load")
-        result = dict(held, request=1, evidence="accepted", revision="build", spec="issue-v2")
-        details = dict(request=1, grant=slot["grant"], evidence="old", revision="build",
+        result = dict(held, request=1, evidence="accepted", revision=original, spec="issue-v2")
+        details = dict(request=1, grant=slot["grant"], evidence="old", revision=original,
                        spec="issue-v1", criterion_evidence=evidence)
         self.send("message", **owner, host="work", event="DONE", details=details, refused="spec")
         self.send("done", **result, criterion_evidence={"smoke": "log-smoke"}, refused="missing criteria")
@@ -198,7 +201,42 @@ class ProjectTests(unittest.TestCase):
         self.send("done", **result, criterion_evidence=evidence)
         final = self.send("status")["board"]
         self.assertIsNone(final["slot"])
-        self.assertTrue(final["workers"][owner["issue"]]["acceptance"]["complete"])
+        accepted = final["workers"][owner["issue"]]["acceptance"]
+        self.assertTrue(accepted["complete"])
+
+        reopen = dict(owner, spec="issue-v2", decision="owner-fix")
+        self.send("reopen", **reopen, host="work", refused="Wrong controller")
+        self.send("reopen", **dict(reopen, worker="other"), refused="Wrong worker")
+        self.send("pause", decision="hold", decision_at=2)
+        self.send("reopen", **reopen, refused="Paused")
+        self.send("resume", decision="continue", decision_at=3)
+        fresh = self.send("reopen", **reopen)
+        worker = fresh["workers"][owner["issue"]]
+        self.assertEqual(fresh["schema"], 10)
+        self.assertEqual(worker["acceptance"]["missing"], ["load", "smoke"])
+        self.assertNotIn("completions", worker)
+        self.assertNotIn("request", worker)
+        current = dict(owner, claim=worker["claim"])
+        self.send("reopen", **reopen, refused="Stale claim")
+        self.send("done", **result, criterion_evidence=evidence, refused="Stale claim")
+        self.send("worker_view", **owner, host="work", refused="No matching assignment")
+        view = self.send("worker_view", **current, host="work")["assignment"]
+        self.assertNotIn("completions", view)
+        prior = self.send("status")["board"]["workers"][owner["issue"]]["completions"][0]
+        self.assertEqual(prior["acceptance"], accepted)
+        self.assertEqual(prior["handoff_delivery"]["delivered"], "receipt")
+        self.assertEqual(prior["handoff_result"]["evidence"], "result")
+        self.assertNotIn("handoff_delivery", worker)
+        with self.subTest("abbreviated old result"):
+            self.send("criteria", **current, spec="issue-v2", revision=original[:7])
+            self.send("done", **current, spec="issue-v2", revision=original[:7], evidence="old",
+                      criterion_evidence=evidence, refused="full Git ID")
+        self.send("criteria", **current, spec="issue-v2", revision=fixed, reset=True,
+                  criterion_evidence={"load": "log-load"})
+        done = dict(current, spec="issue-v2", revision=fixed, evidence="verified")
+        self.send("done", **done, refused="missing criteria")
+        self.send("done", **done, criterion_evidence={"smoke": "new"})
+        self.send("reopen", **current, decision="owner-fix", spec="issue-v2", refused="already used")
 
     def test_busy_slot_and_interrupted_series_yield_to_waiter(self):
         first = self.assign()
@@ -251,6 +289,29 @@ class ProjectTests(unittest.TestCase):
         worker = self.send("status")["board"]["workers"][owner["issue"]]
         self.assertEqual(worker["previous_releases"], [release])
         self.assertEqual(worker["release"], fixed)
+
+        # A completed release needs a fresh claim and a new verified receipt.
+        decision = "owner-fix"
+        reopened = self.send("reopen", **owner, spec="issue-v1", decision=decision)
+        current = dict(owner, claim=reopened["workers"][owner["issue"]]["claim"])
+        self.send("criteria", **current, spec="issue-v1", revision=new)
+        self.send("done", **current, release=fixed, evidence="old", revision=new, spec="issue-v1",
+                  criterion_evidence={"goal": "old"}, refused="previous result")
+        latest = "d" * 40
+        slot = self.send("reserve", **current, **scope, kind="correction", request=1,
+                         revision=latest, corrects=new, decision=decision)["slot"]
+        held = dict(current, grant=slot["grant"])
+        self.send("begin", **held, **scope, revision=latest)
+        deployed = dict(fixed, revision=latest, deployed=latest, proof="fresh")
+        self.send("settle", **held, evidence="live", release=deployed)
+        self.send("criteria", **current, revision=latest, spec="issue-v1", reset=True)
+        self.send("yield", **held, spec="issue-v1", revision=latest, evidence="test", yield_reason="local",
+                  conditions="verify")
+        result = self.send("done", **current, request=1, release=deployed, evidence="accepted", revision=latest,
+                           spec="issue-v1", criterion_evidence={"goal": "live"})
+        worker = result["workers"][owner["issue"]]
+        self.assertEqual(worker["previous_releases"], [release, fixed])
+        self.assertEqual(worker["release"], deployed)
 
     @unittest.skipUnless(shutil.which("pwsh"), "Requires PowerShell 7")
     def test_documented_grant_check_rejects_replay_after_pause(self):
