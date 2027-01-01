@@ -4,7 +4,7 @@ description: >-
   Drive a GitHub issue — bare or tracked on a Project board — from triage to a
   merge-ready PR through a gated pipeline (design hardening, tests green,
   code-review clean), scaling the machinery to the task's tier and asking at most one
-  batched question. Auto-links the issue to close on merge, advances the board card,
+  batched question. Links the PR to the issue, advances the board card,
   then merges and cleans up once you approve the PR in-session. Triggers: "take task
   N", "work on issue #N", "build/fix X" when no issue exists yet, and —
   for the merge gate later — "merge it", "approve the PR", "ship it", "lgtm merge".
@@ -78,6 +78,11 @@ Then work out the ground the run stands on, **in
 the main checkout**, never a worktree, following `R/configuration.md`: the repo, the config,
 `<BASE>` and `<START_POINT>`, the gate commands, and the issue
 you claim. Carry those values with you: the worktree has no copy of the config.
+
+Use the issue as the specification. On pickup and resume read the outcome, constraints, decision
+links, exclusions and verifiable criteria. Check them against the approved plan. Fill gaps from
+the source within authority. Pin relevant shared decisions in the issue. Resolve material conflicts
+before affected work. Preserve the original criteria and record approved changes.
 
 For fresh work, after headless re-entry when applicable, check each acceptance criterion against
 the current remote target SHA, relevant checks and linked PRs before Step 1. Read files at that
@@ -161,7 +166,9 @@ and refresh the receipt on the final commit. Once acceptance and required checks
 unrelated findings separately and finish the remaining delivery steps without expanding scope.
 
 **6. Review and harden.** Review the complete diff and callers at the tier's depth and pass cap,
-using `R/companions.md`. Reviewers report findings with `path:line`, impact and evidence; only
+using `R/companions.md`. Give the existing reviewer the issue and linked decisions. Compare each
+criterion and constraint with the candidate and evidence. Flag gaps, changed requirements and
+unverified live behavior. Reviewers report findings with `path:line`, impact and evidence; only
 the parent applies confirmed fixes. Apply the convergence rule in `R/judgment.md` before another
 round of patches. For every confirmed finding, from local reviewers, the second model and review bots,
 first add a regression test that fails without the fix and run it to demonstrate the defect,
@@ -211,8 +218,10 @@ the pre-commit run does not cover it. Then `gh pr list --head <branch> --state o
 number,baseRefName,url`: exactly one open PR on `<BASE>` → reuse it, `gh pr edit <number>
 --body-file <file>`, preserving unrelated body content and its URL; none → `gh pr create` against
 `<BASE>`; anything else — a failed lookup, another base, several matches — is a stop, never
-permission to open a second PR. Either way the body carries `Closes #<N>` and the humanized
-summary and validation. Include material design decisions and rejected alternatives when applicable. Board-mode: move the card to
+permission to open a second PR. Map criteria to evidence in the humanized PR summary and validation.
+Use `Closes #<N>` only for a complete issue landing on the default branch. For an approved
+stage, another base or remaining deployment checks use `Refs #<N>`, remove closing links and
+keywords from title, body and commits, and name the remaining work. Include material design decisions and rejected alternatives when applicable. Board-mode: move the card to
 *in review* the same way. **Review bots:** `S/bots.sh wait <PR>`, adding `--request-codex` on
 `standard`+, and again while it prints `WAIT_MORE=true` (each call returns within two minutes).
 Then read what the bots left: the threads `S/bots.sh threads <PR>` lists, and their review bodies
@@ -226,6 +235,19 @@ retaining entries for the other files still changed against `<BASE>`. Each bot t
 it; a person's thread stays open for them; body findings get one `gh pr comment --body-file`. Do
 not wait again: the merge catches what arrives later. A `bots.sh` stop is no run stop: report
 that bot as unchecked.
+
+**Acceptance before approval.** Compare the reviewed criteria and pinned decisions with the current
+issue and final HEAD. Recheck affected work on drift and refresh mandatory gates. Never record
+acceptance for a gap in the agreed merge scope. Use `issue` for full acceptance, `stage` for an
+approved intermediate result or `pending` for checks that require the merge. Save evidence and
+remaining work in the PR before cleanup. Replace the single acceptance line in `<RUN_DIR>/notes.md`:
+
+`Accepted #<N> PR<number> <base-branch> <full-head-sha> <spec-hash> <scope> <evidence-ref>`
+
+Compute the hash from the issue you reviewed in Git Bash or Bash with pipefail enabled:
+`gh issue view <N> --json url,title,body --jq '[.url,.title,.body] | @json' | sed 's/\r$//' | git hash-object --stdin`.
+Stop on read failure. The merge checks the binding and nonclosing scope. The reviewer verifies
+what the evidence proves. Recheck linked decisions on re-entry before any merge.
 
 **Final flow reconciliation:** Before the report and merge decision, compare this run with these
 instructions and `R/companions.md` for its tier and mode. Account for applicable steps, companions,
@@ -290,6 +312,7 @@ from its keys: a `LEFTOVER_DIR` is a locked directory to remove by hand once the
 when GitHub deletes head branches itself — check before calling it a failure. The same cleanup
 command handles the in-place fallback and keeps the main checkout. **`BASE_IS_DEFAULT`** is the one thing cleanup cannot answer:
 `false` means the work landed on `<MERGED_INTO>` and the issue is still open, `unknown` means the
-landing branch was never confirmed, so claim neither. `--headless`: then `after_merge` unless the
-smoke was red (`R/headless.md`). Finish with one line: what merged, what
+landing branch was never confirmed, so claim neither. For `stage` keep the issue open. For `pending` verify authorized post-merge
+checks against the actual target before closing. Verify issue and board state. `--headless` follows
+`R/headless.md`. Finish with one line: what merged, what
 went, what was kept.

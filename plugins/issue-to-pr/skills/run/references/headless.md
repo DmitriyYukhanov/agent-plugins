@@ -154,6 +154,9 @@ to `agent:waiting`; end the turn. A decision surfacing later (the hard stop in `
 uses the same comment-and-wait at its own step, still counted as the hard stop, never as a second
 question.
 
+Before merging on re-entry, verify Step 7 acceptance and linked decisions for this head. A merge
+reply cannot replace missing evidence. On drift repeat affected checks and refresh the report.
+
 ## Step 7 → 8 — the merge policy replaces the approval
 
 After the report, decide whether this PR self-merges. All of:
@@ -169,7 +172,7 @@ After the report, decide whether this PR self-merges. All of:
   re-checks the tier, `human_paths` and optional `auto_merge_limits` from the config, then merges as
   Step 8 would.
 
-Merged → Step 9, then `after_merge`. A failed condition above, or a policy stop, means a
+Merged → Step 9. A failed condition above, or a policy stop, means a
 `state=review step=7` comment with `pr` and `head` saying why it waits ("waiting for `merge`:
 <the failed condition>"), flip to `agent:review`, end the turn.
 
@@ -178,7 +181,8 @@ Merged → Step 9, then `after_merge`. A failed condition above, or a policy sto
 Every `state=failed` comment after the merge carries `step=9 pr=<pr>`, so a later run finds the
 merge (Re-entry).
 
-On entering Step 9 with `smoke_cmd` or `after_merge` set, `git status --porcelain` in the main
+`after_merge` applies only to an authorized release. Skip it for `stage`. Always run configured smoke checks.
+On entering Step 9 with `smoke_cmd` or an applicable `after_merge` set, `git status --porcelain` in the main
 checkout non-empty is `agent:failed` before any pull: a `state=failed` comment naming what is
 dirty, flip, end the turn. Cleanup alone needs no pull, so a dirty main checkout does not stop it.
 
@@ -187,7 +191,12 @@ comment naming the revert PR, flip to `agent:failed`, end the turn. `after_merge
 If identifying, reverting or opening that PR fails, preserve the worktree and post
 `state=failed step=9 pr=<pr>` naming the blocker, flip to `agent:failed`, end the turn.
 
-If the config has `after_merge`, run its value as your next instruction, with these rules on
+For `stage` preserve the accepted scope and remaining criteria in the PR. Keep
+the issue open and mark only this run done. A later stage needs its own dispatch. For `pending`,
+close the issue only after all outstanding checks pass on the agreed target. If checks remain
+blocked, record the outstanding step under the Step 9 failure rule. Verify issue and board state.
+
+If `after_merge` applies, run its value as your next instruction, with these rules on
 top of whatever skill it names:
 
 - Put the checkout on the base branch and pull it to a revision that contains
@@ -199,7 +208,7 @@ top of whatever skill it names:
 - Red → `agent:failed`, the deploy's failure report in a `state=failed` comment, end the turn. No
   retry, no revert beyond what the deploy skill does itself.
 
-Once cleanup reports no leftovers, smoke passes when configured, and `after_merge` succeeds
+Once cleanup reports no leftovers, smoke passes when configured, and any applicable `after_merge` succeeds
 (including any verification it requires), post a final state comment on the issue:
 `<!-- issue-to-pr state=done step=9 pr=<pr> -->`. Post the state comment first, then remove
 `agent:running` and end the turn. A failed post leaves the run incomplete; report `state=failed`

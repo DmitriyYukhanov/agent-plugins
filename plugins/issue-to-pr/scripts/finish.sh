@@ -42,13 +42,21 @@ cmd_merge() {
   local pr head_sha decision base_ref pr_number pr_id cr threads receipt push_out merge_out default_ref base_rev globs pathspecs changed hit limits caps cap stats additions deletions files
   # reviewDecision alone is null on a base branch that does not require review, however many
   # reviews a PR has, so the reviews themselves decide and the field only confirms them
-  pr=$(gh pr view "$branch" --json headRefOid,reviewDecision,latestReviews,baseRefName,number,id \
-    --jq '"\(.headRefOid)\t\(if .reviewDecision == "CHANGES_REQUESTED" or any(.latestReviews[]?; .state == "CHANGES_REQUESTED") then "CHANGES_REQUESTED" else .reviewDecision // "" end)\t\(.baseRefName)\t\(.number)\t\(.id)"' 2>/dev/null) || pr=""
+  local closing snapshot labels spec notes record tag ticket reviewed_pr reviewed_base reviewed_head reviewed_spec scope proof
+  pr=$(gh pr view "$branch" --json headRefOid,reviewDecision,latestReviews,baseRefName,number,id,closingIssuesReferences,title,body,commits \
+    --jq '[.headRefOid,
+          (if .reviewDecision == "CHANGES_REQUESTED" or any(.latestReviews[]?; .state == "CHANGES_REQUESTED")
+           then "CHANGES_REQUESTED" else .reviewDecision // "" end), .baseRefName, .number, .id,
+          (if .closingIssuesReferences == [] and (.commits | length) < 100 and
+              (any(.title,.body,(.commits[] | .messageHeadline,.messageBody);
+                   test("(?i)\\b(close[sd]?|fix(es|ed)?|resolve[sd]?):?\\s+(\\S*#[0-9]|https?://)")) | not)
+           then "open" else "close" end)] | @tsv' 2>/dev/null) || pr=""
   # cut, not read: a tab is IFS whitespace, so read would fold an empty field into the next
   head_sha=$(printf '%s' "$pr" | cut -f1)
   decision=$(printf '%s' "$pr" | cut -f2)
   base_ref=$(printf '%s' "$pr" | cut -f3)
   pr_number=$(printf '%s' "$pr" | cut -f4)
+  closing=$(printf '%s' "$pr" | cut -f6)
   pr_id=$(printf '%s' "$pr" | cut -f5)
   case "$head_sha" in '' | null)
     stop pr-unreadable "issue-to-pr: could not read the PR for $branch. Check it exists and gh is authenticated, then hand back." ;;
@@ -78,6 +86,10 @@ cmd_merge() {
     printf '%s\n' "$threads" | cut -f2,4 >&2 # author, url: the next move differs for a person
     stop review-threads-open "issue-to-pr: PR #$pr_number has unresolved review threads (above). Answer the bots' threads as run/SKILL.md Step 7 says (S/bots.sh reply); a person's thread is theirs to resolve, so report it and wait. A fix commit is a new head: repeat Steps 5-7 and re-approve."
   fi
+  snapshot=$(gh issue view "$issue" --json url,title,body,labels \
+    --jq '([.url,.title,.body] | @json), (.labels[].name | ascii_downcase)') ||
+    stop headless-unprovable "issue-to-pr: cannot read the specification and labels of #$issue."
+  labels=$(printf '%s\n' "$snapshot" | tail -n +2)
   headless_guard "$pr_number"
 
   if [ -n "$auto" ]; then
@@ -139,11 +151,25 @@ cmd_merge() {
     fi
   fi
 
+  # The reviewer owns the meaning of the evidence. Bind that judgment to the live issue and PR.
+  notes="$(branch_dir "$root" "$branch")/notes.md"
+  record=$(grep '^Accepted ' "$notes" 2>/dev/null) || record=""
+  read -r tag ticket reviewed_pr reviewed_base reviewed_head reviewed_spec scope proof <<<"$record"
+  if [[ "$record" == *$'\n'* || "$tag" != Accepted || "$ticket" != "#$issue" || "$reviewed_pr" != "PR$pr_number" ||
+        -z "$base_ref" || "$reviewed_base" != "$base_ref" || "$reviewed_head" != "$head_sha" ||
+        ! "$scope" =~ ^(issue|stage|pending)$ || ! "$proof" =~ [^[:space:]] ]] ||
+    ! spec=$(printf '%s\n' "$snapshot" | sed -n '1{s/\r$//;p;}' | git hash-object --stdin) || [ "$reviewed_spec" != "$spec" ]; then
+    stop acceptance-unverified "issue-to-pr: missing or stale acceptance for #$issue on PR #$pr_number. Reconcile Step 7 against the current issue and decisions before approval."
+  fi
+  if [ "$scope" != issue ] && [ "$closing" != open ]; then
+    stop issue-would-close "issue-to-pr: keep #$issue open. Check PR links, title, body and commits for closing references."
+  fi
+  emit ACCEPTANCE "$scope"
   if ! push_out=$(git push origin "$branch" 2>&1); then
     emit PUSH_ERROR "$(printf '%s' "$push_out" | tr '\n' ' ')"
     stop push-rejected "issue-to-pr: git push was rejected. The remote branch moved under you: fetch, look at what landed, and re-approve rather than assuming the approval still covers the diff you showed."
   fi
-  if ! merge_out=$(gh pr merge "$branch" "--$method" --match-head-commit "$head_sha" 2>&1); then
+  if ! merge_out=$(gh pr merge "$pr_number" "--$method" --match-head-commit "$head_sha" 2>&1); then
     emit MERGE_ERROR "$(printf '%s' "$merge_out" | tr '\n' ' ')"
     stop merge-failed "issue-to-pr: gh pr merge refused; report MERGE_ERROR verbatim. If it says this merge method is not allowed, re-run once with --method merge (then rebase). If checks are still pending, 'gh pr checks $branch --watch', then re-run. The same refusal a third time is a livelock: hand back."
   fi
@@ -174,9 +200,7 @@ row() { # comment TSV line -> R_ID R_LOGIN R_MARKER R_BODY; rc 1 on a row with n
 }
 
 headless_guard() { # pr-number: returns on an attended merge or the owner's word for head_sha
-  local labels owner rows prows line sid=0 st="" spr="" shead="" wid=0 word=""
-  labels=$(gh issue view "$issue" --json labels --jq '.labels[].name | ascii_downcase' 2>/dev/null) ||
-    stop headless-unprovable "issue-to-pr: could not read the labels of issue #$issue, so whether this merge is headless is unknown. Check gh is authenticated, then re-run."
+  local owner rows prows line sid=0 st="" spr="" shead="" wid=0 word=""
   # ponytail: headless = --auto, or any of agent:running|waiting|review (Step 0 and the dispatcher set one
   # before any work); a plain merge on an issue that lost all three merges attended-style
   # ponytail: same token: the agent posts as the owner's gh login, so this proves an unmarked comment by that login, not a human's hand;

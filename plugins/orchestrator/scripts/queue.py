@@ -122,6 +122,9 @@ def track_release(slot, release):
 
 
 def state_schema(state):
+    # Earlier writers accept callbacks against a superseded specification.
+    if any("spec" in w.get("acceptance", {}) for w in state["workers"].values()):
+        return 9
     # Older writers can bind a session without verifying its launch settings.
     if any("launch" in w for w in state["workers"].values()):
         return 8
@@ -143,10 +146,15 @@ def state_schema(state):
 
 def record_criteria(worker, event, *, amend=False):
     plan = worker.get("acceptance", {})
-    revision = field(event, "revision")
-    changed = bool(plan) and plan["revision"] != revision
-    require(not changed or amend, "Acceptance revision mismatch")
-    require(event.get("reset", False) is changed, "Explicit reset required only for a new revision")
+    scoped = "spec" in plan or event["action"] in ("claim", "adopt")
+    spec = field(event, "spec") if scoped else None
+    pending = scoped and not plan.get("revision") and "revision" not in event
+    revision = None if pending else field(event, "revision")
+    if not amend:
+        require(spec == plan.get("spec"), "Acceptance spec mismatch")
+        require(revision == plan["revision"], "Acceptance revision mismatch")
+    changed = bool(plan) and (plan.get("spec") != spec or plan["revision"] not in (None, revision))
+    require(event.get("reset", False) is changed, "Explicit reset required only for a new revision or spec")
 
     criteria = plan.get("criteria", {})
     additions = event.get("criteria", {})
@@ -164,14 +172,17 @@ def record_criteria(worker, event, *, amend=False):
     require(isinstance(evidence, dict) and all(map(identifier, evidence.values())),
             "Invalid criterion evidence")
     require(evidence.keys() <= merged.keys(), "Unknown criterion")
+    require(revision or (not evidence and event["action"] != "done"), "Bind a revision before acceptance")
     progress = {} if changed else plan.get("evidence", {})
     progress = progress | evidence
     missing = sorted(merged.keys() - progress.keys())
     worker["acceptance"] = dict(revision=revision, criteria=merged,
                                 evidence=progress, missing=missing, complete=not missing)
+    if scoped:
+        worker["acceptance"]["spec"] = spec
     if changed or merged != criteria or not missing:
         worker.pop("acceptance_attempt", None)
-    if changed or not missing:
+    if (changed or not missing) and (not scoped or worker.get("acceptance_yield_reason") == "local"):
         worker.pop("acceptance_yield_reason", None)
     return missing
 
@@ -193,7 +204,7 @@ def acceptance_handoff(state, worker, slot, event):
     done = event["action"] == "done"
     release = worker.get("release") if done else (slot or {}).get("release")
     if release:
-        require(event["revision"] == release["revision"], "Acceptance revision must match the release")
+        require(event.get("revision") == release["revision"], "Acceptance revision must match the release")
     if done or not missing:
         require(not missing, "Acceptance missing criteria: " + ", ".join(missing))
         return
@@ -203,7 +214,7 @@ def acceptance_handoff(state, worker, slot, event):
     worker["acceptance_yield_reason"] = reason
     previous = worker.pop("acceptance_attempt", {})
     if reason == "local" and slot["used"] and not state["paused"] and not owner_wait:
-        scope = [slot["target"], slot["kind"], event["revision"], conditions, state.get("decision_at")]
+        scope = [slot["target"], slot["kind"], event.get("revision"), conditions, state.get("decision_at")]
         worker["acceptance_attempt"] = dict(scope=scope, repeated=previous.get("scope") == scope)
 
 
@@ -364,8 +375,7 @@ def transition(state, event, now, *, host_actor=None):
         require(type(event.get("release_required")) is bool, "Declare release requirement")
         workers[issue] = {"claim": str(uuid.uuid4()), "phase": "launching",
                           "release_required": event["release_required"]}
-        if "criteria" in event or "criterion_evidence" in event:
-            record_criteria(workers[issue], event, amend=True)
+        record_criteria(workers[issue], event, amend=True)
         if action == "adopt":
             workers[issue].update(worker=session, phase="local", evidence=event["evidence"])
             if "release" in event:
@@ -394,6 +404,11 @@ def transition(state, event, now, *, host_actor=None):
     require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
     slot = state["slot"]
     owns = slot and slot["issue"] == issue
+    if action in ("request", "done") and "spec" in worker.get("acceptance", {}):
+        wait = worker.get("acceptance_yield_reason")
+        owner_wait = worker.get("indicator", {}).get("status") == "owner"
+        require(wait not in ("dependency", "scope", "pause") and not (action == "request" and owner_wait),
+                "Resolve the current acceptance wait first")
     if action in ("request", "withdraw", "grant", "pin", "recover_deploy", "abort_release") or (
             action == "done" and ("request" in event or (not owns and "request" in worker))):
         request = event.get("request")
@@ -742,7 +757,7 @@ def check_handoffs(state, event, result, indicators):
     if rechecks:
         result["handoff_rechecks"] = rechecks
     if missing:
-        result["missing_handoff_results"] = sorted(missing)
+        result["deferred_handoff_results" if state["slot"] else "missing_handoff_results"] = sorted(missing)
     if escalations:
         result["handoff_escalations"] = sorted(escalations)
 
@@ -1130,9 +1145,9 @@ def format_message(event, identity, state, worker, slot, controller, host_actor)
         "REQUEST": {"request", "kind", "operation", "target", "authority", "stop_condition",
                     "step", "corrects", "revision", "tree", "decision"},
         "GRANT": {"authority", "stop_condition"},
-        "YIELD": {"request", "grant", "evidence", "next_condition", "revision", "criterion_evidence",
+        "YIELD": {"request", "grant", "evidence", "next_condition", "spec", "revision", "criterion_evidence",
                   "yield_reason", "conditions", "owner_wait", "resolved", "release", "no_effect_proof"},
-        "DONE": {"request", "grant", "evidence", "step", "revision", "criterion_evidence", "release", "resolved",
+        "DONE": {"request", "grant", "evidence", "step", "spec", "revision", "criterion_evidence", "release", "resolved",
                  "no_effect_proof", "facts"},
     }
     kind = field(event, "event")
@@ -1405,7 +1420,7 @@ if __name__ == "__main__":
                                   "worker_view", "message", *SERIES_STEP_ACTIONS)
         if mutation and host_actor:
             require(host_actor == field(request, "actor"), "Wrong host session")
-        include_review = request.pop("review", False) is True
+        include_review = request.pop("review", action in ("yield", "done")) is True
         result = run(request, args.db, host_actor=host_actor)
         response = {"version": VERSION, "result": result}
         if (mutation and action != "alert" and include_review
