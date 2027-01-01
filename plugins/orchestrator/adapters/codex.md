@@ -84,6 +84,12 @@ Codex offers the bundled hook for review. Trust it only on a host where the conf
 
 The hook reads the local ledger. It can ask for one continuation of the exact turn registered for a pending local handoff. Pauses, waits, held slots, completed callbacks and recovery turns use the ordinary controller reconciliation. On continuation, verify the assignment and delivery. Send an internal result only when the original assignment already permits it and available evidence confirms it was never sent. If delivery is uncertain or unavailable, checkpoint the result and reason locally. Keep existing questions open and preserve the original authorization.
 
+## Scheduled usage
+
+A [scheduled chat](https://learn.chatgpt.com/docs/automations?surface=app) retains context. Start from the checkpoint and changes. At an approved quiet boundary use native compaction if available, preserving decisions, holds, pending sends, evidence and next wakes. Keep the same role and timer. A [prompt hook](https://learn.chatgpt.com/docs/hooks) can reject input. Do not use rejection as a successful heartbeat skip.
+
+For an ordinary cost report, when permitted, run `python adapters/supervisor_usage.py TRANSCRIPT THREAD_ID AUTOMATION_ID` with the absolute adapter path and verified local supervisor transcript. The adapter reports the last completed matching scheduled turn, model, call count, first uncached input and total uncached, cached and output tokens. Count the turn once. A resumed or incomplete check may have no matching record. Verify the expected turn ID. Missing, mismatched or invalid figures mean unknown. Avoid sending transcript text or running an extra model turn to measure usage.
+
 ## Heartbeat writes
 
 Before writing with `automation_update`, verify that the calling chat ID is the exact ID of the owning role. Create paused, edit, pause, resume or restore a heartbeat only inside that chat. Codex can bind a write to its calling chat even when `targetThreadId` names another chat.
