@@ -64,6 +64,64 @@ class ProjectTests(unittest.TestCase):
                   observed_effort=claim["launch"]["thinking"])
         return owner
 
+    def test_idle_without_an_open_handoff(self):
+        claims = [self.assign(f"w{i}", f"org/repo#{i + 2}") for i in range(5)]
+        for owner in claims[:2]:
+            self.send("indicate", **owner, status="dependency", evidence="CI")
+        waiting = dict(status="dependency", evidence="CI", resume="CI completes")
+        workers = {w["claim"]: waiting for w in claims[:2]}
+        facts = dict(observed_at=int(time.time()), turn="first", plan="waiting",
+                     evidence="plan-v1", wake="next-run", workers=workers)
+
+        def check(role="controller", **changes):
+            return self.send("check", host=self.spec["roles"][role], role=role, progress=facts | changes)
+
+        first = check()
+        self.assertIn("verify_progress", first["signals"])
+        gap = first["progress"]
+        self.assertEqual(gap["action"], "reconcile")
+        self.assertEqual(gap["unverified"], sorted(w["claim"] for w in claims[2:]))
+        self.assertNotIn("incident", check(previous=gap["checkpoint"])["progress"])
+        # One recovery must not hide a second assignment that is still unexplained.
+        partial = workers | {w["claim"]: waiting for w in claims[2:4]}
+        self.assertEqual(check(workers=partial, turn="next", previous=gap["checkpoint"])["progress"]["action"],
+                         "escalate")
+        for role in ("controller", "supervisor"):
+            previous = check(role)["progress"]["checkpoint"]
+            second = check(role, turn="next", previous=previous)["progress"]
+            self.assertEqual(second["action"], "escalate")
+            if role == "supervisor":
+                # A later supervisor sees just one of the gaps already reported by the controller.
+                second = check(role, workers=partial, turn="third", previous=second["checkpoint"])["progress"]
+                self.assertEqual(len(second["incident"]), 1)
+            alert = self.send("alert", host=self.spec["roles"][role], turn=role, omission="missed",
+                              incident=second["incident"])
+            self.assertEqual(alert["notify"], role == "controller")
+        self.assertEqual(check(critical="outage")["progress"]["action"], "escalate")
+        self.assertEqual(check(plan="paused")["progress"]["controller_mark"], "⚪")
+        self.assertEqual(check(question="Q")["progress"]["controller_mark"], "🔴")
+
+        for owner in claims[2:]:
+            workers[owner["claim"]] = waiting
+        self.assertEqual(check()["progress"]["action"], "wait")
+        ready = check(plan="ready")["progress"]
+        self.assertEqual(ready["action"], "continue")
+        self.send("criteria", **claims[4], spec="issue-v1", revision="v", criterion_evidence={"goal": "proof"})
+        self.send("done", **claims[4], spec="issue-v1", revision="v", evidence="result")
+        self.assertEqual(check(plan="ready", turn="next", previous=ready["checkpoint"])["progress"]["action"],
+                         "continue")
+        self.assertEqual(check(observed_at=1)["progress"]["action"], "reconcile")
+        self.assertEqual(check(wake=None)["progress"]["action"], "reconcile")
+        workers[claims[2]["claim"]] = dict(status="working", evidence="active-turn")
+        back = check(previous=gap["checkpoint"])["progress"]
+        self.assertEqual(back["controller_mark"], "🟢")
+        self.assertNotIn("checkpoint", back)
+        self.send("expect", **claims[2], step=1, turn="job")
+        self.send("indicate", **claims[2], status="dependency", evidence="gate")
+        self.assertEqual(check(workers=workers | {claims[2]["claim"]: waiting})["progress"]["action"], "wait")
+        self.assertEqual(check()["progress"]["action"], "reconcile")
+        self.assertEqual(self.send("check", role="supervisor")["progress"]["action"], "reconcile")
+
     def test_interrupted_handoff_then_controller_transfer(self):
         owner = self.assign()
         step = dict(step=1, turn="first")
@@ -71,6 +129,9 @@ class ProjectTests(unittest.TestCase):
         observed = dict(step, newest_turn="first", status="idle", evidence="host")
         check = self.send("check", role="controller", handoff_observations={"work": observed})
         self.assertEqual(check["missing_handoff_results"], ["work"])
+        stale = self.send("check", role="controller", handoff_observations={"work": observed},
+                          progress=dict(turn="old", observed_at=1))
+        self.assertNotIn("missing_handoff_results", stale)
         self.send("recover", **owner, **observed, generation=self.generation - 1, refused="Read status again")
         other = self.assign("second", "org/repo#3")
         slot = self.send("reserve", **other, **SCOPE, request=1, kind="check")["slot"]
@@ -135,7 +196,14 @@ class ProjectTests(unittest.TestCase):
         self.save_profile()
         cold = self.send("check", host="watch", role="supervisor", watch=watch, policy_digest=None)
         self.assertEqual(cold["signals"], ["check_next_plan"])
+        completion = self.send("check", host="watch", role="supervisor", completed_digest=None)
+        cached_done = self.send("check", host="watch", role="supervisor", completed_digest=completion["completed_digest"])
+        self.assertEqual(cached_done["completed_count"], 2)
+        self.assertEqual(cached_done["state"]["workers"], {})
         watch["reviewed"] = cold["idle_digest"]
+        critical = self.send("check", host="watch", role="supervisor", watch=watch,
+                             progress=dict(turn="check", observed_at=now, critical="risk"))
+        self.assertEqual(critical["progress"]["action"], "escalate")
         cached = self.send("check", host="watch", role="supervisor", watch=watch,
                            policy_digest=cold["policy_digest"])
         self.assertTrue(cached["quiet"])
@@ -245,6 +313,7 @@ class ProjectTests(unittest.TestCase):
         plan = dict(environment="test", decision="approved", seconds=300, steps=["smoke", "load"])
         slot = self.send("reserve", **first, **request, series=plan)["slot"]
         held = dict(first, grant=slot["grant"])
+        self.assertEqual(self.send("check", role="controller")["indicators"]["work"], "?")
         self.send("begin", **held, **SCOPE)
         self.send("series_start", **held, **SCOPE, host="work", expires=slot["expires"], step="smoke")
         self.send("reserve", **other, **request, refused="slot occupied")
@@ -254,7 +323,22 @@ class ProjectTests(unittest.TestCase):
         self.send("settle", **held, evidence="stopped", series_step="smoke", reconciliation="audit")
         self.send("yield", **held, evidence="safe", spec="issue-v1", yield_reason="dependency")
         self.assertEqual(self.review["signals"], ["waiting_with_free_slot"])
-        self.assertEqual(self.send("grant", **other, request=1)["slot"]["worker"], "second")
+        self.send("indicate", **other, status="owner", evidence="Q")
+        self.send("grant", **other, request=1, refused="acceptance wait")
+        self.send("indicate", **other, status="working", resolved="Q", evidence="answer")
+        slot = self.send("grant", **other, request=1)["slot"]
+        self.assertEqual(slot["worker"], "second")
+        self.send("indicate", **other, status="owner", evidence="Q2")
+        self.send("begin", **other, **SCOPE, grant=slot["grant"], refused="acceptance wait")
+        self.send("indicate", **other, status="working", resolved="Q2", evidence="reply")
+        self.send("criteria", **other, spec="issue-v1", revision="build", criterion_evidence={"goal": "proof"})
+        for number, reason in enumerate(("scope", "pause", "dependency"), 1):
+            self.send("yield", **other, grant=slot["grant"], evidence="stop", spec="issue-v1",
+                      revision="build", yield_reason=reason)
+            self.send("reserve", **other, **SCOPE, request=number + 1, kind="check", refused="acceptance wait")
+            self.send("indicate", **other, status="working", evidence="clear",
+                      resume_wait=dict(reason=reason, request=number, evidence="stop"))
+            slot = self.send("reserve", **other, **SCOPE, request=number + 1, kind="check")["slot"]
 
     def test_uncertain_delivery_then_pinned_correction(self):
         owner = self.assign(release=True)
@@ -334,6 +418,9 @@ class ProjectTests(unittest.TestCase):
 
         valid = verify()
         self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.send("indicate", **owner, status="owner", evidence="question")
+        self.assertNotEqual(verify().returncode, 0)
+        self.send("indicate", **owner, status="working", evidence="answer", resolved="question")
         self.send("pause", decision="hold", decision_at=2)
         paused = verify()
         self.assertNotEqual(paused.returncode, 0)

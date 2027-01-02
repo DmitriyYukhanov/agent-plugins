@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.38.0] - 2027-01-02
+
+### Added
+
+- Flag unexplained stops and escalate persistent gaps across controller and supervisor checks.
+- Show the controller’s status and skip unchanged lists of completed assignments.
+
+### Fixed
+
+- Keep paused and blocked work on hold even after the last acceptance check passes.
+
 ## [1.37.0] - 2027-01-02
 
 ### Changed

@@ -185,7 +185,7 @@ def record_criteria(worker, event, *, amend=False):
         worker["acceptance"]["spec"] = spec
     if changed or merged != criteria or not missing:
         worker.pop("acceptance_attempt", None)
-    if (changed or not missing) and (not scoped or worker.get("acceptance_yield_reason") == "local"):
+    if (changed or not missing) and worker.get("acceptance_yield_reason") == "local":
         worker.pop("acceptance_yield_reason", None)
     return missing
 
@@ -220,6 +220,8 @@ def acceptance_handoff(state, worker, slot, event):
             require(reason in ("local", "pause", "scope", "dependency", "owner"), "Invalid yield_reason")
         require(reason != "owner" or owner_wait, "Owner yield_reason requires owner_wait")
         require("owner_wait" not in event or reason == "owner", "Conflicting owner_wait and yield_reason")
+        if reason in ("dependency", "scope", "pause"):
+            worker["acceptance_yield_reason"] = reason
     if "acceptance" not in worker:
         require(not event.keys() & {"criteria", "criterion_evidence", "reset"},
                 "Declare acceptance criteria first")
@@ -435,10 +437,10 @@ def transition(state, event, now, *, host_actor=None):
     require(session == worker.get("worker") and worker["phase"] != "done", "Wrong worker")
     slot = state["slot"]
     owns = slot and slot["issue"] == issue
-    if action in ("request", "done") and "spec" in worker.get("acceptance", {}):
-        wait = worker.get("acceptance_yield_reason")
-        owner_wait = worker.get("indicator", {}).get("status") == "owner"
-        require(wait not in ("dependency", "scope", "pause") and not (action == "request" and owner_wait),
+    if action in ("request", "grant", "begin", "renew", "recover_deploy", "pin"):
+        require(not handoff_waiting(worker), "Resolve the current acceptance wait first")
+    if action == "done":
+        require(worker.get("acceptance_yield_reason") not in ("dependency", "scope", "pause"),
                 "Resolve the current acceptance wait first")
     if action in ("request", "withdraw", "grant", "pin", "recover_deploy", "abort_release") or (
             action == "done" and ("request" in event or (not owns and "request" in worker))):
@@ -698,8 +700,6 @@ def transition(state, event, now, *, host_actor=None):
                     worker["indicator"] = {"status": "owner", "evidence": question}
                 elif previous.get("status") == "working":
                     worker.pop("indicator")
-                if event.get("yield_reason") == "dependency" and "acceptance_yield_reason" not in worker:
-                    worker["yield_reason"] = "dependency"
             if owns:
                 state["slot"] = None
     else:
@@ -728,7 +728,15 @@ def claim_alert(db, event, roles):
     """Serialize alert decisions without advancing the work queue."""
     actor = field(event, "actor")
     require(actor in (roles["controller"], roles["supervisor"]), "Wrong alert role")
-    project, incident = field(event, "project"), field(event, "incident")
+    project = field(event, "project")
+    incidents = event.get("incident")
+    if isinstance(incidents, dict):
+        # Claim each cause in this transaction even if the other role only sees a subset.
+        require(incidents and all(identifier(k) and identifier(v) and v.startswith(f"{project}:stalled:")
+                                  for k, v in incidents.items()), "Invalid progress incidents")
+        claims = {k: claim_alert(db, dict(event, incident=v), roles) for k, v in incidents.items()}
+        return {"notify": any(item["notify"] for item in claims.values()), "claims": claims}
+    incident = field(event, "incident")
     # A shared outage can surface first on a ticket or on the project schedule.
     _, kind, anchor = incident.split(":", 2)
     require(identifier(kind) and identifier(anchor), "Invalid incident")
@@ -780,6 +788,7 @@ def check_handoffs(state, event, result, indicators):
             continue
         seen = observations.get(session, {})
         if (fresh and not state["paused"] and not handoff_waiting(worker) and not handoff.get("needs_turn")
+                and not observed_wait(worker, event.get("progress", {}))
                 and seen.get("status") == "idle" and seen["step"] == handoff["step"]
                 and seen["turn"] == seen["newest_turn"] == turn
                 and indicators[session] in ("?", INDICATOR_MARKS["working"])):
@@ -800,15 +809,13 @@ def queue_signals(state, now):
     if slot:
         if slot["expires"] <= now:
             return ["expired_in_flight" if slot["in_flight"] else "grant_expired"]
-        return []
     if not state["paused"]:
-        workers = state["workers"].values()
-        pending = [w for w in workers if w["phase"] != "done"]
-        if any(w["phase"] == "waiting" for w in pending):
+        pending = [w for w in state["workers"].values() if w["phase"] != "done"]
+        if not slot and any(w["phase"] == "waiting" and not handoff_waiting(w) for w in pending):
             return ["waiting_with_free_slot"]
-        if len(pending) < len(workers) and all(
-                w["phase"] == "local" and handoff_waiting(w) for w in pending):
+        if not slot and all(handoff_waiting(w) for w in pending):
             return ["check_next_plan"]
+        return ["verify_progress"]
     return []
 
 
@@ -825,7 +832,7 @@ def queue_indicators(state, now):
         if status in ("owner", "dependency", "deferred"):
             mark = INDICATOR_MARKS[status]
         elif slot and session == slot["worker"]:
-            mark = INDICATOR_MARKS["working"] if slot["expires"] > now else "?"
+            mark = "?"
         elif (worker["phase"] == "waiting" or worker.get("yield_reason") == "dependency"
               or worker.get("acceptance_yield_reason") == "dependency"):
             mark = INDICATOR_MARKS["dependency"]
@@ -1003,8 +1010,8 @@ def verify_grant(event, path, host_actor):
     project = expected["project"]
     configured = profile(event, path.parent)
     state = run({"action": "status", "project": project}, path).get(project)
-    _, slot = matching_grant(state, configured, expected)
-    require(not state["paused"] and active_grant(slot, int(time.time())), "No matching active grant")
+    worker, slot = matching_grant(state, configured, expected)
+    require(not state["paused"] and not handoff_waiting(worker) and active_grant(slot, int(time.time())), "No matching active grant")
     require("series" not in slot, "Series requires a fresh step authorization")
     return expected
 
@@ -1088,7 +1095,7 @@ def worker_context(event, path, host_actor):
             db.close()
     grant_message = event["action"] == "message" and event.get("event") == "GRANT"
     if grant_message or (event["action"] == "worker_view" and "grant" in event):
-        require(owns and not state["paused"] and worker["phase"] == "holding"
+        require(owns and not state["paused"] and not handoff_waiting(worker) and worker["phase"] == "holding"
                 and active_grant(slot, int(time.time())), "No matching active grant")
         if not grant_message:
             require(slot["grant"] == field(event, "grant"), "Stale grant")
@@ -1245,12 +1252,136 @@ def queue_review(state, now):
     return review
 
 
+def observed_wait(worker, facts):
+    seen = facts.get("workers", {}).get(worker["claim"], {})
+    if worker["phase"] != "holding" and identifier(seen.get("evidence")):
+        if seen.get("status") == "dependency" and identifier(seen.get("resume")):
+            return INDICATOR_MARKS["dependency"]
+        if seen.get("status") == "deferred":
+            return INDICATOR_MARKS["deferred"]
+
+
+def observed_mark(worker, event, result, facts):
+    session, claim = worker["worker"], worker["claim"]
+    hint = result["indicators"][session]
+    if hint == STOPPED_MARK:
+        return STOPPED_MARK
+    if hint == INDICATOR_MARKS["owner"]:
+        wait = event.get("owner_waits", {}).get(session, {})
+        if facts and wait == dict(claim=claim, evidence=worker.get("indicator", {}).get("evidence")):
+            return hint
+        return "?"
+
+    seen = facts.get("workers", {}).get(claim, {})
+    status = seen.get("status") if identifier(seen.get("evidence")) else None
+    if status == "blocked":
+        return STOPPED_MARK
+    handoff = result.get("handoff_rechecks", {}).get(session)
+    if handoff and (not handoff["turn"] or handoff.get("needs_turn") or handoff.get("reconciliation_only")):
+        return "?"
+    wait = observed_wait(worker, facts)
+    if wait:
+        return wait
+    if handoff:
+        obs = event.get("handoff_observations", {}).get(session, {})
+        if (obs.get("step") != handoff["step"] or obs.get("turn") != handoff["turn"]
+                or obs.get("newest_turn") != handoff["turn"] or obs.get("status") != "active"):
+            return "?"
+        if facts:
+            status = "working"
+    if status == "working" and not handoff_waiting(worker):
+        return INDICATOR_MARKS["working"]
+    return "?"
+
+
+def check_progress(state, event, result, fresh):
+    """Classify a snapshot. Only the host can verify evidence or authorize an action."""
+    supplied = event.get("progress", {})
+    facts = supplied if fresh else {}
+    plan = facts.get("plan") if identifier(facts.get("evidence")) else None
+    paused = state["paused"] or plan == "paused"
+    critical = identifier(facts.get("critical"))
+    question = identifier(facts.get("question"))
+    marks = result["indicators"]
+    gaps = {}
+    for worker in state["workers"].values():
+        if worker["phase"] == "done":
+            continue
+        session = worker.get("worker")
+        mark = observed_mark(worker, event, result, facts) if session else "?"
+        if session and (mark != "?" or marks[session] == INDICATOR_MARKS["working"]):
+            marks[session] = mark
+        if mark in ("?", STOPPED_MARK):
+            # Progress on a different assignment must not hide this gap.
+            claim = worker["claim"]
+            progress = facts.get("workers", {}).get(claim, {}).get("last_result")
+            gaps[claim] = [worker.get("handoff_result"), worker.get("evidence"), worker.get("last_step"),
+                           progress if identifier(progress) else None]
+
+    signals = result.get("signals", [])
+    expired = any(s in signals for s in ("grant_expired", "expired_in_flight"))
+    action = "reconcile"
+    if critical or result.get("handoff_escalations"):
+        action = "escalate"
+    elif not expired and not result.get("owner_rechecks") and not (paused and state["slot"]):
+        if paused:
+            action = "paused"
+        elif plan == "ready" or (plan == "waiting" and "waiting_with_free_slot" in signals):
+            action = "continue"
+        elif not gaps and plan == "complete" and not (marks or question):
+            action = "complete"
+        elif not gaps and plan == "waiting" and identifier(facts.get("wake")):
+            action = "wait"
+
+    decision = {"action": action, "unverified": sorted(gaps)}
+    if action in ("reconcile", "escalate", "continue"):
+        # Reuse the same result across ticks. Never count retries in the same host turn.
+        previous = supplied.get("previous", {})
+        actor = state["roles"][event["role"]]
+        turn = supplied.get("turn")
+        if not gaps:
+            outcomes = {w["claim"]: [w["phase"], w.get("handoff_result"), w.get("evidence")]
+                        for w in state["workers"].values()}
+            gaps["plan"] = [facts.get("evidence"), outcomes]
+        keys = {claim: policy_digest([state.get("decision_at"), claim, value]) for claim, value in gaps.items()}
+        due = set()
+        if identifier(turn):
+            if (previous.get("actor") == actor and identifier(previous.get("turn")) and previous["turn"] != turn):
+                due.update(set(keys.values()).intersection(previous.get("anchors", ())))
+            decision["checkpoint"] = dict(actor=actor, turn=turn, anchors=sorted(keys.values()))
+        if critical:
+            decision["incident"] = f'{event["project"]}:stalled:{policy_digest(facts["critical"])}'
+        else:
+            for worker in state["workers"].values():
+                if worker.get("worker") in result.get("handoff_escalations", ()):
+                    due.add(keys[worker["claim"]])
+            if due:
+                decision["action"] = "escalate"
+                decision["incident"] = {claim: f'{event["project"]}:stalled:{key}'
+                                        for claim, key in keys.items() if key in due}
+
+    if question:
+        mark = INDICATOR_MARKS["owner"]
+    elif decision["action"] == "escalate" or expired or STOPPED_MARK in marks.values():
+        mark = STOPPED_MARK
+    elif paused:
+        mark = INDICATOR_MARKS["deferred"]
+    elif action == "reconcile" or decision["unverified"]:
+        mark = "?"
+    elif INDICATOR_MARKS["working"] in marks.values():
+        mark = INDICATOR_MARKS["working"]
+    else:
+        mark = {"wait": INDICATOR_MARKS["dependency"], "complete": ""}.get(action, "?")
+    decision["controller_mark"] = mark
+    return decision
+
+
 def idle_check(event, state, result, now):
     """Reuse an externally verified idle interval, never a queue generation alone."""
     watch = event.get("watch")
     if (not isinstance(watch, dict) or state["slot"] is not None
             or any(w["phase"] != "done" for w in state["workers"].values())
-            or event.keys() & {"before_pause", "report_facts", "owner_waits", "handoff_observations"}
+            or event.keys() & {"before_pause", "report_facts", "owner_waits", "handoff_observations", "progress"}
             or any(event.get("marks", {}).values())
             or result.get("signals", []) not in ([], ["check_next_plan"])):
         return result
@@ -1301,8 +1432,25 @@ def run(event, path, *, host_actor=None):
             result["policy_digest"] = policy_digest(configured["policy"])
             if event["policy_digest"] == result["policy_digest"]:
                 del configured["policy"]
-        result.update(queue_review(state, int(time.time())))
+        now = int(time.time())
+        if state and "completed_digest" in event:
+            workers = result["state"]["workers"]
+            done = {k: v for k, v in workers.items() if v["phase"] == "done"}
+            result["completed_digest"] = policy_digest([project, done])
+            result["completed_count"] = len(done)
+            if event["completed_digest"] == result["completed_digest"]:
+                for issue in done:
+                    del workers[issue]
+        result.update(queue_review(state, now))
         indicators = result["indicators"]
+        progress = event.get("progress", {})
+        observed = progress.get("observed_at")
+        generation = event.get("generation")
+        fresh = (state and type(generation) is int and generation == state["generation"]
+                 and type(observed) is int and now - 60 <= observed <= now and identifier(progress.get("turn")))
+        if "progress" in event and not fresh:
+            # One stale observation invalidates the entire supplied snapshot, including recovery evidence.
+            event = dict(event, generation=None)
         if "owner_waits" in event:
             waits = event["owner_waits"]
             require(isinstance(waits, dict) and all(
@@ -1323,6 +1471,8 @@ def run(event, path, *, host_actor=None):
                 if owner_rechecks:
                     result["owner_rechecks"] = sorted(owner_rechecks)
         check_handoffs(state, event, result, indicators)
+        if state:
+            result["progress"] = check_progress(state, event, result, fresh)
         if "marks" in event:
             marks = event["marks"]
             require(isinstance(marks, dict) and all(identifier(session) and
