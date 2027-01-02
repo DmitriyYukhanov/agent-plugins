@@ -8,20 +8,20 @@
     "high"
   ],
   "controller": [
-    "gpt-6.3-astra",
-    "low"
+    "gpt-6.2-sol",
+    "medium"
   ],
   "supervisor": [
-    "gpt-6.3-astra",
-    "low"
+    "gpt-6.2-sol",
+    "medium"
   ],
   "control": [
-    "gpt-6.3-astra",
-    "low"
+    "gpt-6.2-sol",
+    "medium"
   ],
   "diagnosis": [
-    "gpt-6.3-astra",
-    "low"
+    "gpt-6.2-sol",
+    "medium"
   ],
   "development": [
     "gpt-6.3-astra",

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.39.0] - 2027-01-02
+
+### Changed
+
+- Default to GPT-6.2 Sol Medium for Codex control centers, controllers, supervisors and workers diagnosing isolated bugs.
+
 ## [1.38.0] - 2027-01-02
 
 ### Added
