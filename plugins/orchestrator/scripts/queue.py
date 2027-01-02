@@ -1296,8 +1296,7 @@ def observed_mark(worker, event, result, facts):
 
 def check_progress(state, event, result, fresh):
     """Classify a snapshot. Only the host can verify evidence or authorize an action."""
-    supplied = event.get("progress", {})
-    facts = supplied if fresh else {}
+    facts = event.get("progress", {}) if fresh else {}
     plan = facts.get("plan") if identifier(facts.get("evidence")) else None
     paused = state["paused"] or plan == "paused"
     critical = identifier(facts.get("critical"))
@@ -1337,9 +1336,9 @@ def check_progress(state, event, result, fresh):
     active = INDICATOR_MARKS["working"] in marks.values()
     if action in ("reconcile", "escalate") or (action == "continue" and (gaps or not active)):
         # Reuse the same result across ticks. Never count retries in the same host turn.
-        previous = supplied.get("previous", {})
+        previous = facts.get("previous", {})
         actor = state["roles"][event["role"]]
-        turn = supplied.get("turn")
+        turn = facts.get("turn")
         if not gaps:
             outcomes = {w["claim"]: [w["phase"], w.get("handoff_result"), w.get("evidence")]
                         for w in state["workers"].values()}

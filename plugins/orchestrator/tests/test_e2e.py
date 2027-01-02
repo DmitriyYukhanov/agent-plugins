@@ -110,7 +110,9 @@ class ProjectTests(unittest.TestCase):
         self.send("done", **claims[4], spec="issue-v1", revision="v", evidence="result")
         self.assertEqual(check(plan="ready", turn="next", previous=ready["checkpoint"])["progress"]["action"],
                          "continue")
-        self.assertEqual(check(observed_at=1)["progress"]["action"], "reconcile")
+        stale = check(observed_at=1, turn="late", previous=gap["checkpoint"])["progress"]
+        self.assertEqual(stale["action"], "reconcile")
+        self.assertNotIn("checkpoint", stale)
         self.assertEqual(check(wake=None)["progress"]["action"], "reconcile")
         workers[claims[2]["claim"]] = dict(status="working", evidence="active-turn")
         back = check(previous=gap["checkpoint"])["progress"]
