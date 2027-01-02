@@ -116,6 +116,7 @@ class ProjectTests(unittest.TestCase):
         back = check(previous=gap["checkpoint"])["progress"]
         self.assertEqual(back["controller_mark"], "🟢")
         self.assertNotIn("checkpoint", back)
+        self.assertNotIn("checkpoint", check(plan="ready")["progress"])
         self.send("expect", **claims[2], step=1, turn="job")
         self.send("indicate", **claims[2], status="dependency", evidence="gate")
         self.assertEqual(check(workers=workers | {claims[2]["claim"]: waiting})["progress"]["action"], "wait")
@@ -418,6 +419,13 @@ class ProjectTests(unittest.TestCase):
 
         valid = verify()
         self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.send("indicate", **owner, status="dependency", evidence="CI")
+        waiting = dict(status="dependency", evidence="CI", resume="CI completes")
+        facts = dict(turn="tick", observed_at=int(time.time()), plan="waiting", evidence="plan",
+                     wake="next-run", workers={owner["claim"]: waiting})
+        check = self.send("check", role="supervisor", host="watch", progress=facts)
+        self.assertEqual(check["progress"]["action"], "wait")
+        self.assertTrue(check["state"]["slot"]["in_flight"])
         self.send("indicate", **owner, status="owner", evidence="question")
         self.assertNotEqual(verify().returncode, 0)
         self.send("indicate", **owner, status="working", evidence="answer", resolved="question")

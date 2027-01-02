@@ -1254,10 +1254,10 @@ def queue_review(state, now):
 
 def observed_wait(worker, facts):
     seen = facts.get("workers", {}).get(worker["claim"], {})
-    if worker["phase"] != "holding" and identifier(seen.get("evidence")):
+    if identifier(seen.get("evidence")):
         if seen.get("status") == "dependency" and identifier(seen.get("resume")):
             return INDICATOR_MARKS["dependency"]
-        if seen.get("status") == "deferred":
+        if seen.get("status") == "deferred" and worker["phase"] != "holding":
             return INDICATOR_MARKS["deferred"]
 
 
@@ -1334,7 +1334,8 @@ def check_progress(state, event, result, fresh):
             action = "wait"
 
     decision = {"action": action, "unverified": sorted(gaps)}
-    if action in ("reconcile", "escalate", "continue"):
+    active = INDICATOR_MARKS["working"] in marks.values()
+    if action in ("reconcile", "escalate") or (action == "continue" and (gaps or not active)):
         # Reuse the same result across ticks. Never count retries in the same host turn.
         previous = supplied.get("previous", {})
         actor = state["roles"][event["role"]]
@@ -1368,7 +1369,7 @@ def check_progress(state, event, result, fresh):
         mark = INDICATOR_MARKS["deferred"]
     elif action == "reconcile" or decision["unverified"]:
         mark = "?"
-    elif INDICATOR_MARKS["working"] in marks.values():
+    elif active:
         mark = INDICATOR_MARKS["working"]
     else:
         mark = {"wait": INDICATOR_MARKS["dependency"], "complete": ""}.get(action, "?")
